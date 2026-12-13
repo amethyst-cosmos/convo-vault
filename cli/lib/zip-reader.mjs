@@ -53,7 +53,7 @@ export function readZip(path, limits = {}) {
     const extraLength = bytes.readUInt16LE(entry.localOffset + 28);
     const start = entry.localOffset + 30 + nameLength + extraLength;
     const compressed = bytes.subarray(start, start + entry.compressedSize);
-    const output = entry.method === 0 ? Buffer.from(compressed) : entry.method === 8 ? inflateRawSync(compressed) : null;
+    const output = entry.method === 0 ? Buffer.from(compressed) : entry.method === 8 ? inflateRawSync(compressed, { maxOutputLength: entry.uncompressedSize || 1 }) : null;
     if (!output) throw new Error(`Unsupported ZIP compression method ${entry.method}: ${entry.name}`);
     if (output.length !== entry.uncompressedSize) throw new Error(`ZIP size mismatch: ${entry.name}`);
     return output;
@@ -68,7 +68,7 @@ export function extractZip(zip, destination) {
     if (entry.directory) mkdirSync(target, { recursive: true });
     else {
       mkdirSync(dirname(target), { recursive: true });
-      writeFileSync(target, zip.data(entry));
+      writeFileSync(target, zip.data(entry), { flag: "wx", mode: 0o600 });
     }
   }
 }

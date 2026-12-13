@@ -1,15 +1,16 @@
-import { readFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
 import vm from "node:vm";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { PAGE_BRIDGE_SOURCE, createBackground } from "../cli/lib/ego-lite-driver.mjs";
+import { PAGE_BRIDGE_SOURCE, createBackground, runEgoLiteJobs } from "../cli/lib/ego-lite-driver.mjs";
 import { findBrowser, listInstalledBrowsers } from "../cli/lib/browser.mjs";
 
 const repoRoot = path.resolve(import.meta.dirname, "..");
 const backgroundSource = await readFile(path.join(repoRoot, "extension", "background.js"), "utf8");
 const JOB_ID = "a".repeat(48);
-const PAGE_URL = "https://chatgpt.com/c/68738d5b-2e70-8002-8388-c76fdaea3f72";
+const PAGE_URL = "https://chatgpt.com/c/00000000-0000-4000-8000-000000000103";
 
 // The page side of the bridge, in a sandbox standing in for the chat page.
 function loadPageBridge() {
@@ -50,6 +51,50 @@ test("ego lite is a browser choice, tried first when installed", () => {
   } finally {
     if (saved === undefined) delete process.env.CONVO_VAULT_EGO_BROWSER;
     else process.env.CONVO_VAULT_EGO_BROWSER = saved;
+  }
+});
+
+test("an explicit Ego Lite space reuses the matching managed tab without navigating or closing it", async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "convo-vault-ego-space-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const extension = path.join(root, "dist", "convo-vault-extension");
+  await mkdir(extension, { recursive: true });
+  await Promise.all(["content.js", "background.js"].map((name) => writeFile(path.join(extension, name), "")));
+
+  for (const [target, openUrl] of [
+    ["https://gemini.google.com/app/example1", "https://gemini.google.com/app/example1#section"],
+    ["https://chatgpt.com/g/g-p-example/c/example1", "https://chatgpt.com/g/g-p-example-research/c/example1"]
+  ]) {
+    const evaluations = [];
+    const page = {
+      url: async () => openUrl,
+      evaluate: async (script, value) => {
+        evaluations.push({ script, value });
+        return typeof value === "number" ? [] : undefined;
+      }
+    };
+    const task = {
+      tabs: async () => [
+        { label: "p1", url: `${openUrl.split("#")[0]}0`, active: true },
+        { label: "p2", url: openUrl, active: true }
+      ],
+      page: (label) => {
+        assert.equal(label, "p2");
+        return page;
+      },
+      finish: async () => assert.fail("the managed space must remain open")
+    };
+    await runEgoLiteJobs({
+      taskSpace: async (spaceId) => {
+        assert.equal(spaceId, 42);
+        return task;
+      },
+      url: target,
+      repoRoot: root,
+      spaceId: 42
+    });
+    assert.equal(evaluations[0].value.key, "convo-vault-job");
+    assert.match(evaluations[1].script, /dispatchEvent\(new HashChangeEvent\("hashchange"\)\)/);
   }
 });
 
@@ -135,4 +180,22 @@ test("the page bridge hands over its outbox in bounded rounds", () => {
   // An item larger than the bound still goes, alone.
   bridge.chrome.runtime.sendMessage({ data: "z".repeat(5000) });
   assert.equal(bridge.drain(1000).length, 1);
+});
+
+test("ego lite keeps job IDs out of redirects and refuses a different site", async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "cv-redirect-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const extension = path.join(root, "dist", "convo-vault-extension");
+  await mkdir(extension, { recursive: true });
+  for (const name of ["content.js", "background.js"]) await writeFile(path.join(extension, name), "");
+  const page = {
+    goto: async value => assert.equal(value, PAGE_URL),
+    waitForLoadState: async () => {},
+    url: async () => "https://example.org/",
+    evaluate: async () => assert.fail("must not inject on redirect")
+  };
+  await assert.rejects(runEgoLiteJobs({
+    taskSpace: async () => ({ page: () => page, finish: async () => {} }),
+    url: PAGE_URL + "#convo-vault-job=" + JOB_ID, repoRoot: root
+  }), /another origin/);
 });

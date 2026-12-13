@@ -95,9 +95,9 @@ test("the background accepts export jobs from a Grok tab and still refuses other
   vm.runInNewContext(source, context, { filename: "background.js" });
   const handle = (url) => messageListeners[0]({ type: "CONVO_VAULT_JOB", jobId: "bad" }, { tab: { url } }, () => {});
 
-  assert.equal(handle("https://grok.com/c/8cf3ca89-1360-4ff5-ba2c-5133f69e1a23"), true);
+  assert.equal(handle("https://grok.com/c/00000000-0000-4000-8000-000000000101"), true);
   assert.equal(handle("https://chatgpt.com/c/abc"), true);
-  assert.equal(handle("https://gemini.google.com/app/ee7a64284d74cdd1"), true);
+  assert.equal(handle("https://gemini.google.com/app/0000000000000104"), true);
   assert.equal(handle("https://evil.example/c/abc"), false);
   assert.equal(handle("https://gemini.google.com.evil.example/app/abc"), false);
   assert.equal(handle("https://grok.com.evil.example/c/abc"), false);

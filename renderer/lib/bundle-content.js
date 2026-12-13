@@ -104,6 +104,7 @@ function buildDataBundle(payload, options = {}) {
   const agentTrace = buildAgentTraceFile(payload);
   const conversation = {
     schemaVersion: 1,
+    provider: getProvider(payload).id,
     exporterVersion: payload.exporterVersion || "",
     title: payload.title || `${getProvider(payload).name} Conversation`,
     source: payload.source || "",

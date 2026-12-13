@@ -9,6 +9,9 @@ const repoRoot = path.resolve(import.meta.dirname, "..");
 const FILES = [
   "package.json",
   "package-lock.json",
+  "skills/convo-vault/SKILL.md",
+  "skills/convo-vault-agensi/SKILL.md",
+  "skills/convo-vault-skill/SKILL.md",
   "renderer/package.json",
   "extension/manifest.json",
   "extension/content/index.js",
@@ -39,6 +42,9 @@ test("set-version writes the new version into every file that carries it", async
 
   for (const file of ["package.json", "renderer/package.json", "extension/manifest.json"]) {
     assert.equal(JSON.parse(await read(root, file)).version, "9.8.7", file);
+  }
+  for (const file of FILES.filter(name => name.endsWith("/SKILL.md"))) {
+    assert.ok((await read(root, file)).includes("releases/tag/v9.8.7"));
   }
   const lock = JSON.parse(await read(root, "package-lock.json"));
   assert.equal(lock.version, "9.8.7");

@@ -16,6 +16,7 @@ export async function writeDebugPack(destination, { version, checks, bundlePath 
       rendererRunning: checks.rendererRunning,
       rendererSupportsJobs: checks.rendererSupportsJobs,
       extensionBuildCurrent: checks.extensionBuildCurrent,
+      pdfBrowserAvailable: checks.pdfBrowserAvailable,
       browserDetected: checks.browserDetected,
       egoLiteDetected: checks.egoLiteDetected
     },

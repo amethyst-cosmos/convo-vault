@@ -113,7 +113,7 @@
 
     try {
       setActiveExportContext(claim.options?.conversationId ? { conversationId: claim.options.conversationId } : null);
-      await report("Reading the conversation from ChatGPT...", "working", { force: true });
+      await report(`Reading the conversation from ${getProviderName()}...`, "working", { force: true });
       await exportCurrentConversation({
         jobId,
         allowIncomplete: claim.options?.allowIncomplete === true,

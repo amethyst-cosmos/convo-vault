@@ -29,15 +29,15 @@ export const INCLUDE_FILES = {
 };
 
 /** Concatenates extension/content/index.js with its include fragments into one content script. */
-export async function buildContentScript(repoRoot) {
+export async function buildContentScript(repoRoot, files) {
   const srcDir = path.join(repoRoot, "extension", "content");
-  const indexPath = path.join(srcDir, "index.js");
-  const content = await fs.readFile(indexPath, "utf8");
+  const read = (name) => files ? files.get("content/" + name).toString("utf8") : fs.readFile(path.join(srcDir, name), "utf8");
+  const content = await read("index.js");
 
-  return replaceIncludes(content, srcDir);
+  return replaceIncludes(content, read);
 }
 
-async function replaceIncludes(content, srcDir) {
+async function replaceIncludes(content, read) {
   const lines = content.split(/\r?\n/);
   const output = [];
 
@@ -57,7 +57,7 @@ async function replaceIncludes(content, srcDir) {
       throw new Error(`Unknown content include: ${includeName}`);
     }
 
-    const includeContent = await fs.readFile(path.join(srcDir, includeFile), "utf8");
+    const includeContent = await read(includeFile);
     output.push(...includeContent
       .replace(/\s+$/g, "")
       .split(/\r?\n/)

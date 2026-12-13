@@ -26,10 +26,7 @@ export async function ensureBackend(log) {
 
   if (health) {
     if (!health.capabilities?.includes("jobs")) {
-      const stop = process.platform === "win32"
-        ? "Get-NetTCPConnection -LocalPort 38474 | ForEach-Object { Stop-Process -Id $_.OwningProcess }"
-        : "lsof -ti tcp:38474 | xargs kill";
-      throw new Error(`A renderer started before this update is still running on ${BACKEND_URL} and cannot run export jobs. Stop it (${stop}) and export again; the next export starts a new one.`);
+      throw new Error("This renderer cannot run export jobs. Wait for it to exit or ask the user before stopping it with Convo Vault.");
     }
     return health;
   }
@@ -40,8 +37,8 @@ export async function ensureBackend(log) {
 
   log("Starting the local renderer...");
   const cacheDir = path.join(repoRoot, ".convo-vault");
-  mkdirSync(cacheDir, { recursive: true });
-  const logFile = openSync(path.join(cacheDir, "backend.log"), "a");
+  mkdirSync(cacheDir, { recursive: true, mode: 0o700 });
+  const logFile = openSync(path.join(cacheDir, "backend.log"), "a", 0o600);
   const child = spawn(process.execPath, [path.join(repoRoot, "renderer", "server.js")], {
     cwd: repoRoot,
     detached: true,

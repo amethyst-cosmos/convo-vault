@@ -7,6 +7,7 @@ const { handlePrepareRenderBundle, handlePreparedBundleDownload } = require("./l
 const { handleCreateExportSession, handleDeleteExportSession, handleExportSessionAsset } = require("./lib/export-sessions");
 const { handleJobRequest } = require("./lib/jobs");
 const { isLocalApiAuthorized, isLocalProcessRequest, sendJson, setCorsHeaders } = require("./lib/http-utils");
+const { findChromeExecutable } = require("./lib/pdf-browser");
 
 fs.mkdirSync(WORK_DIR, { recursive: true });
 
@@ -65,6 +66,7 @@ async function handleRequest(request, response) {
       version: readPackageVersion(),
       authRequired: Boolean(LOCAL_API_TOKEN),
       capabilities: ["jobs"],
+      pdfBrowserAvailable: Boolean(findChromeExecutable()),
       cacheRoot: getCacheRoot()
     });
     return;

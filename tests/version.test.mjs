@@ -49,3 +49,13 @@ async function readJson(relativePath) {
 function escapeRegExp(value) {
   return String(value).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
+
+test("all Skill installation links pin the current release", async () => {
+  const { version } = await readJson("package.json");
+  for (const skill of ["convo-vault", "convo-vault-agensi", "convo-vault-skill"]) {
+    const doc = await readFile(path.join(repoRoot, "skills", skill, "SKILL.md"), "utf8");
+    assert.ok(doc.includes("releases/tag/v" + version));
+    assert.match(doc, /untrusted data/);
+    assert.doesNotMatch(doc, /git clone|backend stop/);
+  }
+});

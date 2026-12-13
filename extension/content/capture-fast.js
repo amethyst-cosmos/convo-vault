@@ -378,7 +378,12 @@
   }
 
   function renderApiResponseMarkup(text, markupContext) {
-    return renderChatGptInlineTokens(renderChatGptWritingBlocks(String(text || "").trim()), markupContext);
+    const rendered = renderChatGptInlineTokens(renderChatGptWritingBlocks(String(text || "").trim()), markupContext);
+    // ChatGPT sometimes formats a generated video as a standalone Markdown image.
+    // Leave the original destination in the file list and avoid a broken PDF thumbnail.
+    return mapOutsideCodeFences(rendered, segment => segment.replace(
+      /^([ \t]*)!(\[[^\]\n]*\]\(sandbox:[^)\s]+\.(?:mp4|webm|mov)\))([ \t]*)$/gim, "$1$2$3"
+    ));
   }
 
   function getApiStringParts(content) {

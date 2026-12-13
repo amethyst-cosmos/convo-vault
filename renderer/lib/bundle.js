@@ -8,6 +8,7 @@ const { BUNDLE_DOWNLOAD_TTL_MS, RENDER_SCRIPT, ROOT_DIR, WORK_DIR, getCacheRoot 
 const { exportSessions, extensionFromImageMime, getActiveExportSession } = require("./export-sessions");
 const { completeExportJob } = require("./jobs");
 const { makeContentDisposition, readJsonBody, sendJson } = require("./http-utils");
+const { findChromeExecutable, PDF_BROWSER_MISSING } = require("./pdf-browser");
 const { createZipArchiveFile } = require("./zip");
 
 const preparedBundleDownloads = new Map();
@@ -86,6 +87,12 @@ async function buildRenderBundleArtifact(body) {
     };
   }
 
+  const skipPdf = body?.skipPdf === true;
+  const chromePath = skipPdf ? "" : findChromeExecutable();
+  if (!skipPdf && !chromePath) {
+    return { ok: false, statusCode: 503, error: PDF_BROWSER_MISSING };
+  }
+
   const baseName = sanitizeFilename(
     stripExtension(body.fileName, "zip")
       || payload.title
@@ -126,14 +133,14 @@ async function buildRenderBundleArtifact(body) {
   });
   timings.mark("dataSidecarsWritten");
 
-  const skipPdf = body?.skipPdf === true;
   const result = skipPdf
     ? { ok: true }
     : await runRenderer({
       jsonPath: renderJsonPath,
       htmlPath,
       pdfPath,
-      baseName
+      baseName,
+      chromePath
     });
   timings.mark("pdfRendered");
 
@@ -330,7 +337,7 @@ function buildBundleAssetEntries(assetManifest, cacheRoot) {
   return entries;
 }
 
-function runRenderer({ jsonPath, htmlPath, pdfPath, baseName }) {
+function runRenderer({ jsonPath, htmlPath, pdfPath, baseName, chromePath }) {
   return new Promise((resolve) => {
     const child = spawn(process.execPath, [
       RENDER_SCRIPT,
@@ -340,7 +347,9 @@ function runRenderer({ jsonPath, htmlPath, pdfPath, baseName }) {
       "--html",
       htmlPath,
       "--name",
-      baseName
+      baseName,
+      "--chrome",
+      chromePath
     ], {
       cwd: ROOT_DIR,
       windowsHide: true,

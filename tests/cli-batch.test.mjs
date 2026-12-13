@@ -165,8 +165,8 @@ test("export --project lists the project first, then exports everything in one t
   assert.match(run.stdout, /Exported 3 of 3 conversation/);
 });
 
-const GROK_A = "8cf3ca89-1360-4ff5-ba2c-5133f69e1a23";
-const GROK_B = "0f1e2d3c-4b5a-4968-8776-655443322110";
+const GROK_A = "00000000-0000-4000-8000-000000000101";
+const GROK_B = "00000000-0000-4000-8000-000000000102";
 
 test("a Grok link opens a grok.com tab, without the ?rid anchor, and exports like any other", async (t) => {
   const run = await startCli(t, ["export", `https://grok.com/c/${GROK_A}?rid=7eb01f11-a913`, "--no-pdf", "--no-extract"]);

@@ -19,21 +19,29 @@ const CLAIM_TIMEOUT_MS = 60_000;
  * Opens `url` (a chat page with #convo-vault-job=<ids>) in ego lite and runs its jobs.
  * Returns once every job is finished or failed, or the page asked to close.
  */
-export async function runEgoLiteJobs({ taskSpace, url, repoRoot, rendererUrl, log = () => {} }) {
+export async function runEgoLiteJobs({ taskSpace, url, repoRoot, rendererUrl, spaceId = null, log = () => {} }) {
   const jobIds = readJobIds(url);
   const [contentScript, backgroundScript] = await Promise.all([
     fs.readFile(path.join(repoRoot, "dist", "convo-vault-extension", "content.js"), "utf8"),
     fs.readFile(path.join(repoRoot, "dist", "convo-vault-extension", "background.js"), "utf8")
   ]);
 
-  const task = await taskSpace(`Convo Vault ${jobIds[0]?.slice(0, 8) || new Date().toISOString()}`);
-  const page = task.page("p1");
+  const task = await taskSpace(spaceId ?? `Convo Vault ${jobIds[0]?.slice(0, 8) || new Date().toISOString()}`);
+  const page = spaceId == null ? task.page("p1") : await matchingEgoPage(task, url);
   let closeRequested = false;
 
   try {
-    await page.goto(url);
-    await page.waitForLoadState();
+    if (spaceId == null) {
+      // Keep the private job ID out of navigation, including sign-in redirects.
+      const destination = new URL(url);
+      destination.hash = "";
+      await page.goto(destination.href);
+      await page.waitForLoadState();
+    }
     const pageUrl = await page.url();
+    if (new URL(pageUrl).origin !== new URL(url).origin) {
+      throw new Error("The chat site redirected to another origin. Sign in and reopen the conversation.");
+    }
     log(`Opened ${new URL(pageUrl).origin} in ego lite.`);
 
     const background = createBackground(backgroundScript, {
@@ -42,9 +50,15 @@ export async function runEgoLiteJobs({ taskSpace, url, repoRoot, rendererUrl, lo
     });
 
     // The chat app may drop the hash while it boots; the content script reads its jobs from it.
-    const hash = JSON.stringify(`${JOB_HASH_KEY}=${jobIds.join(",")}`);
-    await page.evaluate(`if (!location.hash.includes(${JSON.stringify(JOB_HASH_KEY)})) history.replaceState(history.state, "", location.pathname + location.search + "#" + ${hash}); true;`);
-    await page.evaluate(`${PAGE_BRIDGE_SOURCE}\n(function (chrome) {\n${contentScript}\n}).call(window, window.__convoVaultBridge.chrome);\ntrue;`);
+    await page.evaluate(({ key, ids, origin }) => {
+      const { location, history } = globalThis;
+      if (location.origin !== origin) throw new Error("The active site changed before export.");
+      const hash = new URLSearchParams(location.hash.slice(1));
+      hash.set(key, ids.join(","));
+      history.replaceState(history.state, "", location.pathname + location.search + "#" + hash.toString());
+      return true;
+    }, { key: JOB_HASH_KEY, ids: jobIds, origin: new URL(url).origin });
+    await page.evaluate(`${PAGE_BRIDGE_SOURCE}\n(function (chrome) {\n${contentScript}\n}).call(window, window.__convoVaultBridge.chrome);\nwindow.dispatchEvent(new HashChangeEvent("hashchange"));\ntrue;`);
 
     const startedAt = Date.now();
     while (!closeRequested && Date.now() - startedAt < RUN_TIMEOUT_MS) {
@@ -65,8 +79,26 @@ export async function runEgoLiteJobs({ taskSpace, url, repoRoot, rendererUrl, lo
   } finally {
     // The page closes when the content script asks to (closeTab); a failed export or --keep-tab
     // keeps it open, like the extension keeps its tab.
-    await task.finish({ keep: closeRequested ? [] : ["p1"] }).catch(() => {});
+    if (spaceId == null) await task.finish({ keep: closeRequested ? [] : ["p1"] }).catch(() => {});
   }
+}
+
+async function matchingEgoPage(task, url) {
+  const target = new URL(url);
+  // ChatGPT can add the project slug to the path after the conversation opens.
+  const conversationPath = /\/c\/([a-z0-9_-]{8,})\/?$/i;
+  const chatGptId = target.hostname === "chatgpt.com" ? target.pathname.match(conversationPath)?.[1] : null;
+  const matches = (await task.tabs()).filter((tab) => {
+    if (!tab.label || !tab.url) return false;
+    const current = new URL(tab.url);
+    return current.origin === target.origin && (
+      current.pathname === target.pathname
+      || (chatGptId && current.pathname.match(conversationPath)?.[1] === chatGptId)
+    );
+  });
+  const match = matches.find((tab) => tab.active) || matches[0];
+  if (!match) throw new Error("The selected Ego Lite Space has no managed tab for this conversation.");
+  return task.page(match.label);
 }
 
 function readJobIds(url) {

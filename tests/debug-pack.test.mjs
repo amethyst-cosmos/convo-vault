@@ -24,12 +24,14 @@ test("public debug pack exports aggregate counts and excludes all source materia
   const bundlePath = path.join(dir, "personal.zip");
   await createZipFromDirectory(source, bundlePath);
   const destination = path.join(dir, "public.zip");
-  await writeDebugPack(destination, { version: "0.17.1", checks: { browserDetected: true }, bundlePath });
+  await writeDebugPack(destination, { version: "0.17.1", checks: { browserDetected: true, pdfBrowserAvailable: false }, bundlePath });
   const pack = readZip(destination);
   assert.deepEqual(pack.entries.map((entry) => entry.name), ["diagnostics.json"]);
   const json = pack.data(pack.entries[0]).toString("utf8");
   assert.ok(!json.includes(privateValue) && !json.includes("personal") && !json.includes(dir));
-  assert.deepEqual(JSON.parse(json).export, {
+  const report = JSON.parse(json);
+  assert.equal(report.checks.pdfBrowserAvailable, false);
+  assert.deepEqual(report.export, {
     messages: 10,
     images: { total: 2, embedded: 1, referenceOnly: 1 },
     files: { requested: true, total: 1, stored: 0, failed: 1 },

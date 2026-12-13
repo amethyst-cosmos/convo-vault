@@ -58,14 +58,15 @@ function element(name, attributes) {
 async function loadGemini({ pathname = "/app/ee7a64284d74cdd1" } = {}) {
   const context = vm.createContext({
     location: { hostname: "gemini.google.com", origin: "https://gemini.google.com", pathname, search: "" },
-    document: { title: "Google Gemini" },
+    document: { title: "Google Gemini", querySelectorAll: () => [] },
     window: { setTimeout, clearTimeout },
     URL, URLSearchParams, Date, Promise,
     truncatePreview: (value, max) => String(value).slice(0, max)
   });
-  vm.runInContext(`${await read("provider.js")}\n${await read("capture-fast.js")}\n${await read("capture-gemini.js")}\nglobalThis.__g = {
+  vm.runInContext(`${await read("provider.js")}\n${await read("capture-fast.js")}\n${await read("capture-gemini.js")}\n${await read("page-utils.js")}\nglobalThis.__g = {
     collect: collectGeminiConversationMessages, id: getGeminiConversationId, md: geminiHtmlToMarkdown,
     turn: extractGeminiTurn, user: geminiUserMarkdown, title: () => lastApiConversationTitle, images: getGeminiPageImages,
+    exportTitle: getConversationTitle,
     set(name, value) { globalThis[name] = value; }
   };`, context);
   return context.__g;
@@ -154,18 +155,19 @@ test("a turn is a prompt and its reply, and the conversation id comes from /app,
   assert.equal(g.id(), "ee7a64284d74cdd1");
   assert.equal((await loadGemini({ pathname: "/u/1/app/aabbccdd11223344" })).id(), "aabbccdd11223344");
   assert.equal((await loadGemini({ pathname: "/gem/storybook/aabbccdd11223344" })).id(), "aabbccdd11223344");
+  assert.equal((await loadGemini({ pathname: "/u/1/gem/storybook/aabbccdd11223344" })).id(), "aabbccdd11223344");
   assert.equal((await loadGemini({ pathname: "/app" })).id(), "");
 });
 
 // ---- the whole capture against a pretend page that loads older turns when scrolled ----
-function pretendPage(g, { totals, replyFor = () => "<p>reply</p>", title = "共享屏幕隐形提词器推荐 - Google Gemini", generating = false }) {
+function pretendPage(g, { totals, replyFor = () => "<p>reply</p>", title = "共享屏幕隐形提词器推荐 - Google Gemini", generating = false, links = [] }) {
   const all = Array.from({ length: Math.max(...totals) }, (_, index) => parse(turnHtml(`t${index + 1}`, `prompt ${index + 1}`, replyFor(index))));
   let round = 0;
   g.set("geminiSleep", async () => {});
   g.set("geminiWaitFor", async () => {});
   g.set("geminiScrollOlderIntoView", () => { round += 1; });
   g.set("geminiListTurns", () => all.slice(all.length - (totals[Math.min(round, totals.length - 1)] ?? totals.at(-1))));
-  g.set("geminiPageTitle", () => title.replace(/\s*-\s*Google Gemini\s*$/i, ""));
+  g.set("document", { title, querySelectorAll: () => links });
   g.set("geminiIsGenerating", () => generating);
   return all;
 }
@@ -183,6 +185,119 @@ test("older turns are scrolled in until the count stops growing, then every turn
   assert.equal(result.completeness.complete, true);
   assert.ok(result.completeness.warnings.some((warning) => warning.code === "no-message-count"));
   assert.ok(result.completeness.warnings.some((warning) => warning.code === "thinking-not-captured"));
+});
+
+test("the Gemini export uses the matching chat title when the tab title is generic", async () => {
+  const pathname = "/u/1/app/ee7a64284d74cdd1";
+  const g = await loadGemini({ pathname });
+  const link = (path, title) => ({
+    pathname: path,
+    origin: "https://gemini.google.com",
+    getAttribute: (name) => name === "aria-label" ? title : null,
+    textContent: title
+  });
+  pretendPage(g, {
+    totals: [1],
+    title: "Google Gemini",
+    links: [link("/u/0/app/ee7a64284d74cdd1", "Another account"), link(pathname, "QA Test Fixture")]
+  });
+
+  await g.collect(null, {});
+  assert.equal(g.exportTitle(), "QA Test Fixture");
+  pretendPage(g, {
+    totals: [1], title: "Google Gemini",
+    links: [{ ...link(pathname, "Google Gemini"), textContent: "Paper bridge experiment" }]
+  });
+  await g.collect();
+  assert.equal(g.exportTitle(), "Paper bridge experiment");
+});
+
+test("Gemini keeps visible live progress in order as notes on the generating answer", async () => {
+  const g = await loadGemini();
+  const turns = pretendPage(g, { totals: [2] });
+  const statuses = ["正在搜索网络", "正在搜索网络", "正在整理结果", ""];
+  let index = 0;
+  g.set("geminiVisibleProgress", (turn) => turn === turns[1] ? statuses[index] : "");
+  g.set("geminiIsGenerating", () => index < statuses.length - 1);
+  g.set("geminiWaitFor", async (condition, timeout) => {
+    if (timeout < 110000) return;
+    for (index = 1; index < statuses.length - 1; index += 1) assert.equal(condition(), false);
+    assert.equal(condition(), false);
+    assert.equal(condition(), false);
+    assert.equal(condition(), true);
+  });
+
+  const { messages, completeness } = await g.collect();
+  assert.equal(completeness.complete, true);
+  assert.ok(messages.slice(0, 3).every((message) => !message.agentTrace));
+  const trace = messages[3].agentTrace;
+  assert.deepEqual(Array.from(trace.events, ({ seq, kind, text }) => [seq, kind, text]), [
+    [1, "note", "正在搜索网络"], [2, "note", "正在整理结果"]
+  ]);
+  assert.equal(trace.stats.notes, 2);
+  assert.equal(trace.durationSeconds, null);
+  assert.match(messages[3].thinkingMarkdown, /正在搜索网络/);
+  assert.ok(completeness.warnings.some(w => w.code === "visible-progress-only"));
+  const repeat = await g.collect();
+  assert.deepEqual(repeat.messages[3].agentTrace.events, trace.events);
+  turns[1].attributes.id = "another-response";
+  assert.equal((await g.collect()).messages[3].agentTrace, undefined);
+});
+
+test("Gemini retains a visible status before the pending turn receives an ID", async () => {
+  const g = await loadGemini();
+  const [turn] = pretendPage(g, { totals: [1] });
+  turn.attributes.id = "";
+  turn.querySelector = selector => selector === "pending-response" && !turn.attributes.id ? {} : null;
+  g.set("geminiVisibleProgress", () => turn.attributes.id ? "" : "Searching the web");
+  g.set("geminiWaitFor", async (condition, timeout) => {
+    if (timeout < 110000) return;
+    turn.attributes.id = "assigned-id";
+    condition();
+  });
+  const result = await g.collect();
+  assert.equal(result.messages[1].agentTrace.events[0].text, "Searching the web");
+  assert.equal(result.messages[1].sourceMessageId, "assigned-id");
+});
+
+test("Gemini detects replaced and duplicate turn IDs even when the visible count stays unchanged", async () => {
+  const g = await loadGemini();
+  const turns = pretendPage(g, { totals: [2] });
+  g.set("geminiScrollOlderIntoView", () => { turns[0].attributes.id = "replacement"; });
+  const result = await g.collect();
+  assert.equal(result.completeness.complete, false);
+  assert.equal(result.completeness.issues[0].code, "turns-unloaded");
+  const duplicate = pretendPage(g, { totals: [2] });
+  duplicate[1].attributes.id = duplicate[0].attributes.id;
+  assert.equal((await g.collect()).completeness.issues[0].code, "duplicate-turns");
+  g.set("geminiScrollOlderIntoView", () => g.set("location", { pathname: "/app/another-chat" }));
+  await assert.rejects(g.collect(), /conversation changed/);
+});
+
+test("Gemini rejects a partial reply whose footer remains pending at the live progress deadline", async () => {
+  const g = await loadGemini();
+  const [turn] = pretendPage(g, { totals: [1], replyFor: () => "<p>Still streaming…</p>" });
+  const footer = parse('<div class="response-footer"></div>');
+  turn.querySelector = (selector) => selector === "model-response .response-footer" ? footer : null;
+
+  let now = 1000;
+  let waitedForReply = false;
+  g.set("Date", class extends Date {
+    static now() { return now; }
+  });
+  g.set("geminiWaitFor", async (condition, timeout) => {
+    if (timeout !== 120_000) return;
+    waitedForReply = !condition();
+    now += timeout;
+    throw new Error("Live progress deadline elapsed.");
+  });
+
+  const { messages, completeness } = await g.collect();
+
+  assert.equal(waitedForReply, true);
+  assert.equal(messages[1].markdown, "Still streaming…");
+  assert.equal(completeness.complete, false);
+  assert.equal(completeness.issues[0]?.code, "response-in-progress");
 });
 
 test("a prompt without a reply, a reply still being written, or turns the page dropped block the export", async () => {
@@ -207,8 +322,10 @@ test("a conversation that never stops growing hits the scroll limit and says so,
 
   const result = await g.collect(null, {});
 
-  assert.ok(result.completeness.warnings.some((warning) => warning.code === "load-limit"));
+  assert.equal(result.completeness.complete, false);
+  assert.ok(result.completeness.issues.some((issue) => issue.code === "load-limit"));
   assert.equal(g.title(), "", "the placeholder is not used as a title");
+  assert.equal(g.exportTitle(), "Gemini Conversation");
 });
 
 // ---- pictures ----

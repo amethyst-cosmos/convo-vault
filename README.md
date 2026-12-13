@@ -4,7 +4,7 @@
 
 <p align="center">
   <a href="https://github.com/amethyst-cosmos/convo-vault/actions/workflows/ci.yml"><img alt="CI" src="https://img.shields.io/github/actions/workflow/status/amethyst-cosmos/convo-vault/ci.yml?branch=main&style=flat-square&label=CI"></a>
-  <a href="https://github.com/amethyst-cosmos/convo-vault/releases/latest"><img alt="version" src="https://img.shields.io/badge/version-0.17.6-6d4aff?style=flat-square"></a>
+  <a href="https://github.com/amethyst-cosmos/convo-vault/releases/latest"><img alt="version" src="https://img.shields.io/badge/version-0.17.18-6d4aff?style=flat-square"></a>
   <a href="LICENSE"><img alt="license" src="https://img.shields.io/badge/license-MIT-blue?style=flat-square"></a>
   <img alt="Chrome MV3" src="https://img.shields.io/badge/Chrome-Manifest%20V3-4285f4?style=flat-square">
   <img alt="Node" src="https://img.shields.io/badge/Node-%E2%89%A5%2020-3c873a?style=flat-square">
@@ -24,7 +24,7 @@
   <a href="CHANGELOG.md">Changelog</a>
 </p>
 
-Current version: `0.17.6`
+Current version: `0.17.18`
 
 **Convo Vault exports ChatGPT, Grok and Gemini conversations to a folder on your computer.** Give Claude or Codex a conversation link or a screenshot with the address visible. Export Markdown, PDF, JSONL, images and structured records. The original wording and languages are preserved, including mixed-language conversations.
 
@@ -99,9 +99,11 @@ The agent clones the repository, installs dependencies, builds the extension, in
 
 **Chrome, Edge or Brave: load the extension once.** These browsers do not let programs install unpublished extensions, so this one step is manual:
 
-1. Open the extensions page (`chrome://extensions` or `edge://extensions`) and turn on **Developer mode**.
+1. Open the extensions page (`chrome://extensions`, `edge://extensions` or `brave://extensions`) and turn on **Developer mode**.
 2. Click **Load unpacked** and choose `~/convo-vault/dist/convo-vault-extension`.
 3. Sign in to your chat site (ChatGPT, Grok or Gemini) in that browser.
+
+**PDF rendering** uses a locally installed Chrome, Edge, Brave or Chromium, including when ego lite reads the chat. The CLI can export Markdown and structured data with `--no-pdf`. Run `node cli/convo-vault.mjs doctor` to check what it detects.
 
 ### 3. Use it
 
@@ -134,17 +136,18 @@ Requires Node 20 or newer.
 | Environment | Works | How |
 | --- | :---: | --- |
 | Claude Code, the Code tab of the Claude desktop app, Codex | ✅ | Skill, installed by `setup` |
-| Claude desktop chat, Cursor and other clients with local MCP | ✅ | `node cli/convo-vault.mjs mcp install`, then send a link or screenshot in chat |
+| Claude desktop chat | ✅ | `node cli/convo-vault.mjs mcp install`, then send a link or screenshot in chat |
+| Cursor and other clients with local MCP | ✅ | Copy the settings printed by `node cli/convo-vault.mjs mcp config` into your client |
 | claude.ai, chatgpt.com, grok.com and gemini.google.com in the browser (including ChatGPT agent mode) | ❌ | They run in a cloud sandbox and cannot reach your browser or local services |
 
-The skill is the self-contained folder `skills/convo-vault-skill`. Copy it anywhere, or run `node cli/convo-vault.mjs skill install --dir <folder>`. Its launcher finds the project, or installs it from GitHub the first time.
+The skill is the self-contained folder `skills/convo-vault-skill`. Copy it anywhere, or run `node cli/convo-vault.mjs skill install --dir <folder>`. The launcher uses an existing installation. If it is missing, follow [INSTALL.md](INSTALL.md) before exporting.
 
 ### Distribution channels
 
-- [GitHub Releases](https://github.com/amethyst-cosmos/convo-vault/releases/latest) has the versioned portable installer, its SHA-256 file and the desktop MCP bundle.
+- [GitHub Releases](https://github.com/amethyst-cosmos/convo-vault/releases/latest) has the versioned portable installer, the standalone Skill ZIP, SHA-256 checksums and the desktop MCP bundle.
 - [skills.sh](https://www.skills.sh/amethyst-cosmos/convo-vault/convo-vault) lists the Agent Skill from this repository. Install it with `npx skills add amethyst-cosmos/convo-vault --skill convo-vault`.
-- [ClawHub](https://clawhub.ai/violet-amethyst/convo-vault) lists the skill for OpenClaw. Its catalog version tracks the skill instructions separately from the Convo Vault runtime release.
-- [Agensi](https://www.agensi.io/skills/convo-vault-chat-exporter) offers the text-only Agent Skill. It guides the agent through local installation from GitHub or the portable release ZIP.
+- [ClawHub](https://clawhub.ai/violet-amethyst/skills/convo-vault) lists the skill for OpenClaw. Its catalog version tracks the skill instructions separately from the Convo Vault runtime release.
+- [Agensi](https://www.agensi.io/skills/convo-vault-chat-exporter) offers the text-only Agent Skill. It guides the agent through local installation from a verified portable release ZIP.
 - The [official MCP Registry](https://registry.modelcontextprotocol.io/v0.1/servers?search=io.github.amethyst-cosmos%2Fconvo-vault) lists `io.github.amethyst-cosmos/convo-vault`, which points to the versioned local MCP bundle.
 
 Use a signed-in Ego Lite session for extension-free export. Chrome, Edge and Brave use the same exporter after you load its extension once.
@@ -213,7 +216,7 @@ flowchart LR
 
 ## CLI
 
-Install the portable Agent Skill with `npx skills add amethyst-cosmos/convo-vault --skill convo-vault`. MCP clients that support desktop bundles can install the `.mcpb` from [GitHub Releases](https://github.com/amethyst-cosmos/convo-vault/releases). Exports use a signed-in Ego Lite session or a browser with the Convo Vault extension loaded.
+Install the portable Agent Skill with `npx skills add amethyst-cosmos/convo-vault --skill convo-vault`. MCP clients that support desktop bundles can install the `.mcpb` from [GitHub Releases](https://github.com/amethyst-cosmos/convo-vault/releases). Web exports use a signed-in Ego Lite session or a browser with the Convo Vault extension loaded.
 
 ```bash
 node cli/convo-vault.mjs export https://chatgpt.com/c/<id>        # a link (ChatGPT, Grok or Gemini) or a ChatGPT conversation id
@@ -256,9 +259,17 @@ With manual controls on, open the conversation (ChatGPT, Grok or Gemini) and pre
 
 For ChatGPT and Grok, Convo Vault reads the site's own conversation API, the same data the page is drawn from. It never scrolls or clicks the page, so a very long conversation takes seconds and the tab can stay in the background. The result is checked against the site's message list (ChatGPT by message id, Grok by its response tree); if anything is missing the export is blocked and says what. Gemini has no such API, so its page is read and scrolled instead (see Gemini above).
 
-For ChatGPT and Grok, the export keeps the summaries and tool activity available in the provider's records. The decision path describes the sequence, and the full trace shows coverage and missing events. ChatGPT can omit stored tool arguments. Grok may have recorded calls without separate tool results. Gemini's separate thinking panel is outside the export. Uploaded and generated ChatGPT files are listed in the manifest and can be downloaded on request with `--files`.
+For ChatGPT and Grok, the export keeps the summaries and tool activity available in the provider's records. Grok's trace links recorded web searches and page visits to their results when available. The decision path describes the sequence, and the full trace shows coverage. ChatGPT can omit stored tool arguments. Uploaded and generated ChatGPT files are listed in the manifest and can be downloaded on request with `--files`.
+
+Start an export on the generating Gemini tab to save visible status updates such as “Searching the web” with timestamps. The export waits for the reply to finish. A repeat export can reuse notes while the same reply remains loaded in that tab. Reloading the page clears them. Earlier status updates and Gemini's separate thinking panel cannot be recovered this way.
+
+Grok checks the response tree against the message IDs on the matching tab. If the server is behind, retry after the reply finishes. The trace marks citations supplied by Grok and links in the answer that match the results returned for that answer.
+
+With Ego Lite, set `CONVO_VAULT_EGO_SPACE` to the numeric ID of the agent-managed Space and export a single conversation link with `--browser ego`. The CLI uses the matching open tab so the request can finish there. `list`, `verify` and project export use their own task tabs.
 
 ## Privacy and security
+
+Use the current release packages to distribute the software. Installed Skill instructions use a home variable or a relative path. Keep settings, logs and personal archives private. Review conversation links, messages, commands and attachments before sharing an export. Renaming a ZIP leaves those contents intact.
 
 - Convo Vault reads only the chat page you have open (chatgpt.com, grok.com or gemini.google.com), through the extension or, in ego lite, directly. No remote conversion service is used, and files never leave your machine.
 - The renderer listens on `127.0.0.1` only and requires a token.

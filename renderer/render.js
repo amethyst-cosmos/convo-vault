@@ -5,7 +5,8 @@ const path = require("path");
 const { buildDocumentHtml } = require("./lib/document.js");
 const { cleanText, sanitizeFilename } = require("./lib/util.js");
 const { getProvider } = require("./lib/provider.js");
-const { addPdfOutlines, buildPdfOutlineItems, findChromeExecutable, renderPdfWithChrome } = require("./lib/pdf.js");
+const { addPdfOutlines, buildPdfOutlineItems, renderPdfWithChrome } = require("./lib/pdf.js");
+const { findChromeExecutable } = require("./lib/pdf-browser.js");
 
 const DEFAULT_OUTPUT_DIR = path.resolve(process.cwd(), "output", "pdf");
 const DEFAULT_HTML_DIR = path.resolve(process.cwd(), "tmp", "renderer");
@@ -94,7 +95,7 @@ Options:
   --out, -o      PDF output path
   --html         Write the intermediate HTML to this path
   --html-only    Only generate HTML, do not print PDF
-  --chrome       Explicit Chrome/Edge executable path
+  --chrome       Explicit Chrome, Edge, Brave, or Chromium executable path
   --name         Output basename when --out/--html are omitted
 `);
 }
@@ -102,6 +103,7 @@ Options:
 function loadExportPayload(inputPath) {
   const data = JSON.parse(fs.readFileSync(inputPath, "utf8"));
   const payload = data.exportPayload || data;
+  const provider = getProvider(payload.provider || data.provider);
   const messages = Array.isArray(payload.messages)
     ? payload.messages
     : buildMessagesFromDiagnostics(data.messageDiagnostics || []);
@@ -113,7 +115,8 @@ function loadExportPayload(inputPath) {
   return {
     schemaVersion: payload.schemaVersion || 0,
     exporterVersion: payload.exporterVersion || data.exporterVersion || "",
-    title: payload.title || data.title || "ChatGPT Conversation",
+    provider: provider.id,
+    title: payload.title || data.title || `${provider.name} Conversation`,
     source: payload.source || data.pageUrl || "",
     exportedAt: payload.exportedAt || data.finishedAt || new Date().toISOString(),
     language: payload.language || payload.locale || payload.documentLanguage || data.language || data.locale || data.documentLanguage || "",

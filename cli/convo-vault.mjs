@@ -25,8 +25,10 @@ import { installSkill, skillStatus } from "./lib/skill.mjs";
 import { extractZip, readZip } from "./lib/zip-reader.mjs";
 import { writeDebugPack } from "./lib/debug-pack.mjs";
 import exportLocale from "../renderer/lib/export-locale.js";
+import pdfBrowser from "../renderer/lib/pdf-browser.js";
 
 const { normalizeExportLocale } = exportLocale;
+const { findChromeExecutable, PDF_BROWSER_MISSING } = pdfBrowser;
 
 const CLAIM_TIMEOUT_MS = 25_000;
 const EXPORT_TIMEOUT_MS = 15 * 60_000;
@@ -159,7 +161,10 @@ function parseConversation(input) {
   }
 
   let url;
-  try { url = new URL(text); } catch { throw new Error(`"${text}" is not a chat conversation link or a ChatGPT conversation id.`); }
+  try { url = new URL(text); } catch { throw new Error("Invalid conversation link or ChatGPT id."); }
+  if (url.protocol !== "https:" || url.username || url.password || url.port) {
+    throw new Error("Use an HTTPS conversation link without credentials or a custom port.");
+  }
   if (!CONVERSATION_HOSTS.includes(url.hostname)) {
     throw new Error(`Only chatgpt.com, grok.com and gemini.google.com conversations are supported (got ${url.hostname}).`);
   }
@@ -181,7 +186,7 @@ async function exportConversation(input, flags) {
   const candidates = await browserCandidates(flags.browser || config.browser);
   const timeoutMs = flags.timeout ? Number(flags.timeout) * 1000 : EXPORT_TIMEOUT_MS;
 
-  await ensureBackend(log);
+  await ensureExportBackend(flags);
 
   // Only a browser that has answered before is checked (the remembered one, or --browser).
   if (candidates.length === 1 && candidates[0] && (flags.browser || config.browser)) {
@@ -200,7 +205,7 @@ async function exportConversation(input, flags) {
       files: filesJobOption(flags, false)
     });
     log(`Opening the conversation in ${browser?.name || "the default browser"}...`);
-    openInBrowser(`${conversationUrl}#convo-vault-job=${jobId}`, browser, { background: true });
+    openInBrowser(`${conversationUrl}#convo-vault-job=${jobId}`, browser, { background: true, reuseEgoSpace: true });
 
     if (await waitForClaim(jobId, candidates.length > 1 ? CLAIM_TIMEOUT_MS : CLAIM_TIMEOUT_MS * 2)) {
       usedBrowser = browser;
@@ -231,15 +236,18 @@ async function exportConversation(input, flags) {
 // Downloads a finished job's bundle into outDir and unpacks it unless --no-extract.
 async function saveJobBundle(jobId, job, outDir, flags) {
   const zipBytes = await downloadJobBundle(jobId);
-  await fs.mkdir(outDir, { recursive: true });
-  const zipPath = await uniquePath(path.join(outDir, job.result.filename));
-  await fs.writeFile(zipPath, zipBytes);
+  const name = job.result.filename;
+  if (typeof name !== "string" || !/^[^\\/\x00:]+\.zip$/i.test(name)) throw new Error("Invalid export filename.");
+  await fs.mkdir(outDir, { recursive: true, mode: 0o700 });
+  const zipPath = await uniquePath(path.join(outDir, name), flags.extract !== false);
+  await fs.writeFile(zipPath, zipBytes, { flag: "wx", mode: 0o600 });
 
   const zip = readZip(zipPath);
   let folder = "";
   let files = [];
   if (flags.extract !== false) {
     folder = zipPath.replace(/\.zip$/i, "");
+    await fs.mkdir(folder, { mode: 0o700 });
     extractZip(zip, folder);
     files = (await fs.readdir(folder)).sort();
   }
@@ -247,16 +255,21 @@ async function saveJobBundle(jobId, job, outDir, flags) {
   return { zipPath, folder, files, ...inspectSavedBundle(zip) };
 }
 
-// Read the label preference and image counts from the saved payload.
+// The manifest counts distinct image files after the renderer has deduplicated them.
+// The payload still records download failures and supports bundles without a manifest.
 function inspectSavedBundle(zip) {
   const entry = zip.entries.find((item) => /\.payload\.json$/.test(item.name) && !item.name.includes("/"));
   if (!entry) return {};
   try {
     const { labelLocale, messages = [] } = JSON.parse(zip.data(entry).toString("utf8"));
+    const manifest = zip.entries.find((item) => /\.assets\.manifest\.json$/.test(item.name) && !item.name.includes("/"));
+    const assets = manifest ? JSON.parse(zip.data(manifest).toString("utf8")).assets : null;
     return {
       labelLocale: normalizeExportLocale(labelLocale),
       images: {
-        embedded: messages.reduce((sum, message) => sum + (Number(message.imagesEmbedded) || 0), 0),
+        embedded: Array.isArray(assets)
+          ? assets.filter((asset) => asset?.kind === "image" && asset.storage === "local-cache").length
+          : messages.reduce((sum, message) => sum + (Number(message.imagesEmbedded) || 0), 0),
         failed: messages.reduce((sum, message) => sum + (Number(message.imagesFailed) || 0), 0)
       }
     };
@@ -301,6 +314,7 @@ async function exportCommand(inputs, flags) {
   }
 
   if (flags.project) {
+    await ensureExportBackend(flags);
     const listing = await requestConversationList({ project: String(flags.project), limit: 2000 }, flags);
     log(`Project "${listing.project?.name || flags.project}": ${listing.conversations.length} conversation(s).`);
     for (const conversation of listing.conversations) addTarget("https://chatgpt.com", conversation.id, conversation.title);
@@ -365,7 +379,7 @@ async function exportBatch(targets, flags, origin = "https://chatgpt.com") {
   const candidates = await browserCandidates(flags.browser || config.browser);
   const timeoutMs = flags.timeout ? Number(flags.timeout) * 1000 : EXPORT_TIMEOUT_MS;
 
-  await ensureBackend(log);
+  await ensureExportBackend(flags);
 
   if (candidates.length === 1 && candidates[0] && (flags.browser || config.browser)) {
     await refreshStaleExtension(candidates[0]);
@@ -514,6 +528,11 @@ async function browserCandidates(preferredName) {
   return installed.length ? installed : [null];
 }
 
+async function ensureExportBackend(flags) {
+  const health = await ensureBackend(log);
+  if (flags.pdf !== false && health.pdfBrowserAvailable === false) throw new Error(PDF_BROWSER_MISSING);
+}
+
 async function wasClaimed(jobId) {
   return (await getJob(jobId)).state !== "waiting";
 }
@@ -545,11 +564,15 @@ async function waitForDone(jobId, timeoutMs) {
   throw new Error("Timed out waiting for the export. The conversation tab may still be working; check the browser.");
 }
 
-async function uniquePath(target) {
+async function uniquePath(target, checkFolder = false) {
+  const exists = file => fs.lstat(file).then(() => true, error => {
+    if (error.code === "ENOENT") return false;
+    throw error;
+  });
   const { dir, name, ext } = path.parse(target);
   for (let attempt = 0; ; attempt += 1) {
     const candidate = attempt ? path.join(dir, `${name} (${attempt})${ext}`) : target;
-    if (!(await fs.stat(candidate).then(() => true, () => false))) return candidate;
+    if (!await exists(candidate) && (!checkFolder || !await exists(candidate.slice(0, -4)))) return candidate;
   }
 }
 
@@ -563,7 +586,7 @@ async function setup(flags) {
     log("Installing renderer dependencies...");
     const cwd = path.join(repoRoot, "renderer");
     const usePnpm = spawnSync("pnpm", ["--version"], { stdio: "ignore", shell: process.platform === "win32" }).status === 0;
-    const args = usePnpm ? ["install", "--frozen-lockfile"] : ["install", "--omit=dev"];
+    const args = usePnpm ? ["install", "--frozen-lockfile", "--ignore-scripts"] : ["install", "--omit=dev", "--ignore-scripts"];
     const result = spawnSync(usePnpm ? "pnpm" : "npm", args, { cwd, stdio: "inherit", shell: process.platform === "win32" });
     if (result.status !== 0) throw new Error("Installing renderer dependencies failed.");
   }
@@ -572,8 +595,10 @@ async function setup(flags) {
   const browsers = listInstalledBrowsers();
   const browser = flags.browser ? findBrowser(flags.browser) : browsers[0] || null;
   if (flags.browser && !browser) throw new Error(`Unknown browser "${flags.browser}".`);
+  let pdfBrowserAvailable;
   if (flags.verify) {
     const health = await ensureBackend(log);
+    pdfBrowserAvailable = health.pdfBrowserAvailable;
     const expected = await sourceVersion();
     if (health.version !== expected) {
       throw new Error(`A different Convo Vault renderer (${health.version || "unknown version"}) is running. When its exports finish, run ` +
@@ -592,6 +617,7 @@ async function setup(flags) {
   console.log("");
   console.log("Convo Vault is ready.");
   console.log(`  Renderer:  dependencies installed`);
+  console.log(`  PDF:       ${(pdfBrowserAvailable ?? Boolean(findChromeExecutable())) ? "rendering browser detected" : PDF_BROWSER_MISSING}`);
   console.log(`  Skill:     ${skill.summary}`);
   console.log(`  Extension: ${extensionDir}`);
   console.log("");
@@ -656,7 +682,8 @@ async function ensureExtensionBuilt() {
 async function verify(flags) {
   const config = await readConfig();
   const candidates = await browserCandidates(flags.browser || config.browser);
-  await ensureBackend(log);
+  const health = await ensureBackend(log);
+  if (health.pdfBrowserAvailable === false) log(PDF_BROWSER_MISSING);
 
   for (const browser of candidates) {
     const jobId = await createJob({ ping: true, closeTab: true });
@@ -735,6 +762,10 @@ async function pingExtension(browser) {
 async function reloadExtension(flags) {
   const config = await readConfig();
   const candidates = await browserCandidates(flags.browser || config.browser);
+  if (candidates[0]?.egoLite) {
+    console.log("ego lite runs the current Convo Vault build on every export.");
+    return;
+  }
   await ensureBackend(log);
 
   for (const browser of candidates) {
@@ -821,6 +852,7 @@ async function doctor(flags) {
   const builtManifest = await fs.readFile(path.join(repoRoot, "dist", "convo-vault-extension", "manifest.json"), "utf8").then(JSON.parse, () => null);
   const browsers = listInstalledBrowsers();
   const rendererDependenciesInstalled = backendDependenciesInstalled();
+  const pdfBrowserAvailable = health?.pdfBrowserAvailable ?? Boolean(findChromeExecutable());
   const extensionBuildCurrent = builtManifest?.version === manifest.version;
   const rendererSupportsJobs = Boolean(health?.capabilities?.includes("jobs"));
 
@@ -834,6 +866,7 @@ async function doctor(flags) {
         rendererRunning: Boolean(health),
         rendererSupportsJobs,
         extensionBuildCurrent,
+        pdfBrowserAvailable,
         browserDetected: browsers.length > 0,
         egoLiteDetected: browsers.some((browser) => browser.egoLite)
       }
@@ -848,6 +881,7 @@ async function doctor(flags) {
   add(Number(process.versions.node.split(".")[0]) >= 20, "Node 20+", process.version);
   add(rendererDependenciesInstalled, "Renderer dependencies", rendererDependenciesInstalled ? "" : "run: setup");
   add(rendererSupportsJobs || !health, "Renderer", health ? `running v${health.version} at ${BACKEND_URL}` : "not running (starts automatically on export)");
+  rows.push(pdfBrowserAvailable ? "OK   PDF browser  detected" : `WARN PDF browser  ${PDF_BROWSER_MISSING}`);
   add(extensionBuildCurrent, "Extension build", builtManifest ? `v${builtManifest.version} (source v${manifest.version})` : "missing, run: setup");
   add(browsers.length > 0, "Browser", browsers.map((browser) => browser.name).join(", ") || "none found");
   add(true, "Preferred browser", config.browser || "not chosen yet (first export tries each installed browser)");

@@ -982,3 +982,20 @@ function hashText(value) {
   }
   return Math.abs(hash).toString(36);
 }
+
+test("ChatGPT standalone video links remain files and never count as images", async () => {
+  const fast = await loadFastCaptureModule();
+  const media = "![Clip](sandbox:/mnt/data/movie.mp4)";
+  const data = {
+    current_node: "answer",
+    mapping: {
+      root: { id: "root", parent: "", message: null },
+      answer: { id: "answer", parent: "root", message: makeMessage("assistant", media) }
+    }
+  };
+  const [answer] = fast.buildMessagesFromConversationApi(data);
+  assert.equal(answer.imageCount, 0);
+  assert.ok(answer.markdown.includes(media.slice(1)));
+  assert.ok(!answer.markdown.includes(media));
+  assert.ok(answer.fileCount > 0);
+});

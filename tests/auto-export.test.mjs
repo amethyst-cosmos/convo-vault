@@ -8,7 +8,7 @@ const repoRoot = path.resolve(import.meta.dirname, "..");
 const source = await readFile(path.join(repoRoot, "extension", "content", "auto-export.js"), "utf8");
 const JOB_ID = "a".repeat(48);
 
-function load({ claim, exportConversation, listConversations, hash = `#convo-vault-job=${JOB_ID}` }) {
+function load({ claim, exportConversation, listConversations, provider = "ChatGPT", hash = `#convo-vault-job=${JOB_ID}` }) {
   const sent = [];
   const contexts = [];
   const listeners = {};
@@ -31,6 +31,7 @@ function load({ claim, exportConversation, listConversations, hash = `#convo-vau
     console,
     Date,
     Promise,
+    getProviderName: () => provider,
     exportCurrentConversation: exportConversation,
     listConversations,
     setActiveExportContext: (context) => { contexts.push(context); }
@@ -51,11 +52,24 @@ test("auto export claims the job, strips the hash, exports, then closes the tab"
 
   assert.equal(harness.location.hash, "");
   assert.deepEqual(harness.sent.map((message) => message.action), ["claim", "status", "close-tab"]);
+  assert.equal(harness.sent[1].message, "Reading the conversation from ChatGPT...");
   assert.equal(exportOptions.jobId, JOB_ID);
   assert.equal(exportOptions.allowIncomplete, false);
   assert.equal(exportOptions.skipPdf, false);
   assert.equal(exportOptions.language, "ja-JP");
   assert.equal(exportOptions.fallbackLanguage, "de-DE");
+});
+
+test("the first export progress message names the current provider", async () => {
+  for (const provider of ["Grok", "Gemini"]) {
+    const harness = load({
+      provider,
+      claim: { ok: true, options: {} },
+      exportConversation: async () => ({ ok: true })
+    });
+    await settle();
+    assert.equal(harness.sent[1].message, `Reading the conversation from ${provider}...`);
+  }
 });
 
 test("auto export reports the integrity gate error and keeps the tab open", async () => {

@@ -69,3 +69,7 @@
     if (location.hostname === "gemini.google.com") return "gemini";
     return "chatgpt";
   }
+
+  function getProviderName() {
+    return { chatgpt: "ChatGPT", grok: "Grok", gemini: "Gemini" }[getProviderId()];
+  }

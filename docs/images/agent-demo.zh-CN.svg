@@ -19,7 +19,7 @@
 
     <rect x="470" y="92" width="480" height="104" rx="20" fill="url(#user)"/>
     <text x="496" y="128" font-size="19" font-weight="600" fill="#ffffff">把这个对话完整导出来</text>
-    <text x="496" y="158" font-size="16" fill="#e0e7ff">https://chatgpt.com/c/68f3c1a2-5b7e-4c1d-9a0e…</text>
+    <text x="496" y="158" font-size="16" fill="#e0e7ff">https://chatgpt.com/c/00000000-0000-4000-8000…</text>
     <rect x="496" y="170" width="168" height="16" rx="8" fill="#ffffff" fill-opacity="0.2"/>
     <text x="580" y="182" text-anchor="middle" font-size="12" fill="#ffffff">或者发一张对话截图</text>
 

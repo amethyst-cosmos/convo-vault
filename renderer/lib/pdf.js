@@ -1,12 +1,13 @@
 const fs = require("fs");
 const { pathToFileURL } = require("url");
 const { chromium } = require("playwright-core");
+const { PDF_BROWSER_REQUIRED } = require("./pdf-browser.js");
 const { cleanMarkdownForHtml, describeAttachmentOnlyMessage, formatTurnHeading, getMessageAnchorId, normalizeMessage, stripAttachmentOnlyLines, stripMarkdown } = require("./text.js");
 const { getProvider } = require("./provider.js");
 
 async function renderPdfWithChrome({ htmlPath, outputPath, chromePath }) {
   if (!chromePath) {
-    throw new Error("Chrome or Edge was not found. Pass --chrome <path-to-chrome.exe>.");
+    throw new Error(`${PDF_BROWSER_REQUIRED} Pass --chrome <executable-path> or use --html-only.`);
   }
 
   const browser = await chromium.launch({
@@ -292,29 +293,8 @@ function encodePdfUtf16Hex(value) {
   return `<${buffer.toString("hex").toUpperCase()}>`;
 }
 
-function findChromeExecutable() {
-  const candidates = [
-    process.env.CGCE_RENDER_BROWSER_PATH,
-    process.env.CHROME_PATH,
-    process.env.HUAWEI_BROWSER_PATH,
-    "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
-    "C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe",
-    "C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe",
-    "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe",
-    "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
-    "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
-    "/usr/bin/google-chrome",
-    "/usr/bin/chromium",
-    "/usr/bin/chromium-browser",
-    "/usr/bin/microsoft-edge"
-  ].filter(Boolean);
-
-  return candidates.find((candidate) => fs.existsSync(candidate)) || "";
-}
-
 module.exports = {
   addPdfOutlines,
   buildPdfOutlineItems,
-  findChromeExecutable,
   renderPdfWithChrome
 };
