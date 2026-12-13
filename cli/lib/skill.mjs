@@ -1,11 +1,10 @@
 import { promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { readDistributionFile, SKILL_FILES } from "../../scripts/lib/distribution.mjs";
 import { repoRoot } from "./backend.mjs";
 
 const SKILL_NAME = "convo-vault-skill";
-// Before 0.11.5 the skill had the project's name, which agents confused with the project itself.
-const LEGACY_SKILL_NAME = "convo-vault";
 const SKILL_SOURCE = path.join(repoRoot, "skills", SKILL_NAME);
 
 // Agents that read SKILL.md folders, with the folder they scan.
@@ -21,8 +20,7 @@ export function listAgentTargets() {
 /**
  * Installs the skill folder (SKILL.md, scripts, agents) for the requested agents
  * ("auto" = those whose config folder already exists), or into `options.dir` when a
- * folder is given. The folder's own path is written into SKILL.md so the agent can run
- * its script from any working directory.
+ * folder is given. Installed instructions never embed a personal directory name.
  */
 export async function installSkill(target = "auto", options = {}) {
   const destinations = [];
@@ -45,38 +43,23 @@ export async function installSkill(target = "auto", options = {}) {
 
   for (const destination of destinations) {
     const skillDir = path.join(destination.parent, SKILL_NAME);
-    await removeLegacySkill(destination.parent);
-    await copySkillFolder(SKILL_SOURCE, skillDir, skillDir);
+    const launcherDir = destination.id === "folder" ? "." : "$HOME/." + destination.id + "/skills/" + SKILL_NAME;
+    await copySkillFolder(skillDir, launcherDir);
     installed.push({ id: destination.id, label: destination.label, path: path.join(skillDir, "SKILL.md") });
   }
 
   return installed;
 }
 
-// Deletes the old "convo-vault" folder, but only when it is this skill's SKILL.md.
-async function removeLegacySkill(parent) {
-  const legacyDir = path.join(parent, LEGACY_SKILL_NAME);
-  const legacyFile = await fs.readFile(path.join(legacyDir, "SKILL.md"), "utf8").catch(() => "");
-
-  if (/^name:\s*convo-vault\s*$/m.test(legacyFile)) {
-    await fs.rm(legacyDir, { recursive: true, force: true });
-  }
-}
-
-async function copySkillFolder(source, destination, skillDir) {
-  await fs.mkdir(destination, { recursive: true });
-
-  for (const entry of await fs.readdir(source, { withFileTypes: true })) {
-    const from = path.join(source, entry.name);
-    const to = path.join(destination, entry.name);
-
-    if (entry.isDirectory()) {
-      await copySkillFolder(from, to, skillDir);
-    } else if (entry.name === "SKILL.md") {
-      const template = await fs.readFile(from, "utf8");
-      await fs.writeFile(to, template.replaceAll("{{SKILL_DIR}}", skillDir), "utf8");
+async function copySkillFolder(destination, launcherDir) {
+  for (const name of SKILL_FILES) {
+    const data = await readDistributionFile(SKILL_SOURCE, name);
+    const to = path.join(destination, name);
+    await fs.mkdir(path.dirname(to), { recursive: true });
+    if (name === "SKILL.md") {
+      await fs.writeFile(to, data.toString("utf8").replaceAll("{{SKILL_DIR}}", launcherDir), "utf8");
     } else {
-      await fs.copyFile(from, to);
+      await fs.writeFile(to, data);
     }
   }
 }

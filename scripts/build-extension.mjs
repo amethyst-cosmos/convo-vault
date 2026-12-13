@@ -6,6 +6,7 @@
 import { promises as fs } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { CONTENT_FILES, EXTENSION_FILES, readDistributionFile } from "./lib/distribution.mjs";
 import { buildContentScript } from "./lib/content-build.mjs";
 import { createZipFromDirectory } from "./lib/simple-zip.mjs";
 
@@ -16,34 +17,22 @@ const outRoot = path.resolve(repoRoot, options.outDir || "dist");
 const extensionDir = path.join(outRoot, "convo-vault-extension");
 const zipPath = path.join(outRoot, "convo-vault-extension.zip");
 
-// Files copied as they are, relative to extension/.
-const copiedFiles = [
-  "manifest.json",
-  "background.js",
-  "popup/popup.html",
-  "popup/popup.css",
-  "popup/popup.js",
-  "icons/icon-16.png",
-  "icons/icon-32.png",
-  "icons/icon-48.png",
-  "icons/icon-128.png"
-];
+// Validate the complete input before touching the browser's live directory.
+const files = new Map();
+for (const name of [...EXTENSION_FILES, ...CONTENT_FILES]) {
+  files.set(name, await readDistributionFile(sourceDir, name));
+}
 
 // The folder is updated in place, never deleted: a browser that has it loaded
 // disables the extension when its manifest disappears, even for a moment.
 await fs.mkdir(extensionDir, { recursive: true });
 const written = new Set();
 
-for (const file of copiedFiles.filter((name) => name !== "manifest.json")) {
-  try {
-    await writeAtomically(file, await fs.readFile(path.join(sourceDir, file)));
-  } catch {
-    throw new Error(`Missing or unreadable extension file: ${path.join(sourceDir, file)}`);
-  }
+for (const file of EXTENSION_FILES) {
+  if (file !== "manifest.json") await writeAtomically(file, files.get(file));
 }
-
-await writeAtomically("content.js", await buildContentScript(repoRoot));
-await writeAtomically("manifest.json", await fs.readFile(path.join(sourceDir, "manifest.json")));
+await writeAtomically("content.js", await buildContentScript(repoRoot, files));
+await writeAtomically("manifest.json", files.get("manifest.json"));
 await removeStaleFiles(extensionDir);
 
 await fs.rm(zipPath, { force: true });

@@ -1,5 +1,5 @@
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, openSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, openSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -29,9 +29,14 @@ export function egoLiteCommand() {
  * Runs the jobs in `url` (#convo-vault-job=<ids>) in ego lite, in the background. Progress and
  * results go through the renderer's job records, as they do for the extension.
  */
-export function openInEgoLite(url) {
+export function openInEgoLite(url, { reuseSpace = false } = {}) {
   const command = egoLiteCommand();
   if (!command) throw new Error("ego lite is not installed (the ego-browser command was not found).");
+  const configuredSpace = reuseSpace ? process.env.CONVO_VAULT_EGO_SPACE : null;
+  const spaceId = configuredSpace ? Number(configuredSpace) : null;
+  if (configuredSpace && (!Number.isSafeInteger(spaceId) || spaceId < 1)) {
+    throw new Error("CONVO_VAULT_EGO_SPACE must be a positive Ego Lite Space ID.");
+  }
 
   // The page runs the built content script, so it must match the source.
   if (existsSync(path.join(repoRoot, "extension", "content", "index.js"))) {
@@ -42,11 +47,20 @@ export function openInEgoLite(url) {
   const driver = pathToFileURL(path.join(repoRoot, "cli", "lib", "ego-lite-driver.mjs")).href;
   const script = [
     `const { runEgoLiteJobs } = await import(${JSON.stringify(driver)});`,
-    `await runEgoLiteJobs({ taskSpace, url: ${JSON.stringify(url)}, repoRoot: ${JSON.stringify(repoRoot)}, rendererUrl: ${JSON.stringify(BACKEND_URL)}, log: (message) => console.error("[convo-vault] " + message) });`
+    `await runEgoLiteJobs({ taskSpace: ${reuseSpace && spaceId ? "useTaskSpace" : "createTaskSpace"}, url: ${JSON.stringify(url)}, repoRoot: ${JSON.stringify(repoRoot)}, rendererUrl: ${JSON.stringify(BACKEND_URL)}, spaceId: ${JSON.stringify(spaceId)}, log: (message) => console.error("[convo-vault] " + message) });`
   ].join("\n");
 
   const cacheDir = path.join(repoRoot, ".convo-vault");
-  mkdirSync(cacheDir, { recursive: true });
-  const logFile = openSync(path.join(cacheDir, "ego-lite.log"), "a");
-  spawn(command, ["nodejs", "-e", script], { detached: true, stdio: ["ignore", logFile, logFile], windowsHide: true }).unref();
+  mkdirSync(cacheDir, { recursive: true, mode: 0o700 });
+  const logPath = path.join(cacheDir, "ego-lite.log");
+  const logFile = openSync(logPath, "a", 0o600);
+  try {
+    const child = spawn(command, ["nodejs", "-e", script], { detached: true, stdio: ["ignore", logFile, logFile], windowsHide: true });
+    child.once("error", (error) => {
+      process.stderr.write(`[convo-vault] Could not start ego lite: ${error.message}\n`);
+    });
+    child.unref();
+  } finally {
+    closeSync(logFile);
+  }
 }

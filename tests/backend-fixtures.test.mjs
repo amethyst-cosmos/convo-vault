@@ -19,6 +19,7 @@ const { buildDataBundle, buildMarkdownDocument, normalizePayload } = createRequi
   path.join(repoRoot, "renderer", "lib", "bundle-content.js")
 );
 const { buildDecisionPathMarkdown } = createRequire(import.meta.url)("../renderer/lib/decision-path.js");
+const { findChromeExecutable } = createRequire(import.meta.url)("../renderer/lib/pdf-browser.js");
 
 test("bundle Markdown and data builders preserve export fixture text", async () => {
   for (const fixtureCase of cases) {
@@ -157,6 +158,71 @@ test("decision path translates labels while preserving the captured multilingual
   assert.equal(data.messages[1].markdown, "English original. العربية");
 });
 
+test("PDF browser discovery honors overrides and per-user browser installs", () => {
+  const cases = [
+    ["darwin", {}, "/Users/reader", "/Users/reader/Applications/Brave Browser.app/Contents/MacOS/Brave Browser"],
+    ["darwin", {}, "/Users/reader", "/Applications/Chromium.app/Contents/MacOS/Chromium"],
+    ["win32", { LOCALAPPDATA: "D:\\Reader\\AppData\\Local" }, "D:\\Reader", "D:\\Reader\\AppData\\Local\\Google\\Chrome\\Application\\chrome.exe"],
+    ["win32", { PROGRAMFILES: "D:\\Programs" }, "D:\\Reader", "D:\\Programs\\BraveSoftware\\Brave-Browser\\Application\\brave.exe"],
+    ["linux", {}, "/home/reader", "/home/reader/.local/bin/brave-browser"],
+    ["linux", {}, "/home/reader", "/usr/bin/microsoft-edge-stable"]
+  ];
+
+  for (const [platform, env, home, file] of cases) {
+    assert.equal(findChromeExecutable({ platform, env, home, isExecutable: (candidate) => candidate === file }), file);
+  }
+
+  const env = { CGCE_RENDER_BROWSER_PATH: "/custom/browser", CHROME_PATH: "/other/browser", HUAWEI_BROWSER_PATH: "/legacy/browser" };
+  assert.equal(findChromeExecutable({ env, isExecutable: () => true }), env.CGCE_RENDER_BROWSER_PATH);
+  assert.equal(findChromeExecutable({ env, isExecutable: (file) => file === env.CHROME_PATH }), env.CHROME_PATH);
+  assert.equal(findChromeExecutable({ env, isExecutable: (file) => file === env.HUAWEI_BROWSER_PATH }), env.HUAWEI_BROWSER_PATH);
+  assert.equal(findChromeExecutable({ env, isExecutable: () => false }), "");
+});
+
+test("backend health and data-only export work when a PDF browser is unavailable", async (t) => {
+  const port = await getAvailablePort();
+  const token = `fixture-token-${process.pid}-${Date.now()}`;
+  const cacheRoot = await mkdtemp(path.join(os.tmpdir(), "convo-vault-backend-cache-"));
+  const server = spawn(process.execPath, [
+    "-e", 'require(process.argv[1]).findChromeExecutable = () => ""; require(process.argv[2]);',
+    path.join(repoRoot, "renderer", "lib", "pdf-browser.js"),
+    path.join(repoRoot, "renderer", "server.js")
+  ], {
+    cwd: repoRoot,
+    env: { ...process.env, CGCE_ADVANCED_PDF_PORT: String(port), CGCE_LOCAL_API_TOKEN: token, CGCE_CACHE_DIR: cacheRoot },
+    stdio: ["ignore", "ignore", "pipe"]
+  });
+
+  let stderr = "";
+  server.stderr.setEncoding("utf8");
+  server.stderr.on("data", (chunk) => { stderr += chunk; });
+  t.after(async () => {
+    server.kill();
+    await rm(cacheRoot, { recursive: true, force: true });
+  });
+
+  const health = await waitForHealth(port, token, () => stderr);
+  assert.equal(health.pdfBrowserAvailable, false);
+
+  const exportPayload = { title: "Data-only export", messages: [{ role: "user", markdown: "Example" }] };
+  const prepare = (skipPdf) => fetch(`http://127.0.0.1:${port}/prepare-render-bundle`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-Convo-Vault-Token": token },
+    body: JSON.stringify({ exportPayload, skipPdf })
+  });
+
+  const missingPdf = await prepare(false);
+  assert.equal(missingPdf.status, 503);
+  assert.match((await missingPdf.json()).error, /CGCE_RENDER_BROWSER_PATH.*--no-pdf/);
+
+  const withoutPdf = await prepare(true);
+  const bundle = await withoutPdf.json();
+  assert.equal(withoutPdf.status, 200);
+  assert.equal(bundle.ok, true);
+  assert.match(bundle.bundleFiles, /Data-only export\.md/);
+  assert.doesNotMatch(bundle.bundleFiles, /\.pdf(?:,|$)/);
+});
+
 test("backend renderer prepares and serves export bundles", async (t) => {
   const port = await getAvailablePort();
   const token = `fixture-token-${process.pid}-${Date.now()}`;
@@ -195,7 +261,8 @@ test("backend renderer prepares and serves export bundles", async (t) => {
     await rm(outputRoot, { recursive: true, force: true });
   });
 
-  await waitForHealth(port, token, () => `${stdout}\n${stderr}`);
+  const health = await waitForHealth(port, token, () => `${stdout}\n${stderr}`);
+  assert.equal(health.pdfBrowserAvailable, true);
 
   const bundleFixture = cases[0];
   const bundlePayload = JSON.parse(await readFile(path.join(fixturesDir, bundleFixture.payload), "utf8"));
@@ -465,7 +532,7 @@ async function waitForHealth(port, token, getLogs) {
       const response = await fetch(`http://127.0.0.1:${port}/health`, {
         headers: { "X-Convo-Vault-Token": token }
       });
-      if (response.ok) return;
+      if (response.ok) return response.json();
       lastError = `${response.status} ${await response.text()}`;
     } catch (error) {
       lastError = error.message || String(error);

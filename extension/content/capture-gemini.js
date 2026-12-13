@@ -14,6 +14,7 @@
   const GEMINI_STABLE_ROUNDS = 3;
   const GEMINI_READY_TIMEOUT_MS = 15000;
   const GEMINI_TITLE_TIMEOUT_MS = 8000;
+  const GEMINI_LIVE_PROGRESS_TIMEOUT_MS = 120000;
   const GEMINI_SKIPPED_TAGS = new Set(["style", "script", "svg", "button", "mat-icon", "gem-icon", "noscript"]);
   const GEMINI_HIDDEN_CLASSES = ["cdk-visually-hidden", "screen-reader-user-query-label", "sr-only"];
   const GEMINI_IMAGE_KEY_PREFIX = "https://gemini.google.com/__convo_vault_image/";
@@ -23,6 +24,9 @@
   // drawn to a canvas while the page is open and kept here, under a made-up address that the
   // markdown points at. bundle-export hands these to the bundle like any other page image.
   const geminiPageImages = new Map();
+  // A finished response loses its status overlay. Keep only the notes we observed
+  // during an export, for the lifetime of this turn's DOM node in the current tab.
+  const geminiObservedNotes = new WeakMap();
   let geminiImageCounter = 0;
   let geminiUnreadableImages = 0;
 
@@ -32,15 +36,13 @@
 
   function getGeminiConversationId() {
     // /app/<id>, /u/1/app/<id> (second account) and /gem/<gem>/<id> (a custom Gem).
-    const parts = location.pathname.split("/").filter(Boolean);
-    const appIndex = parts.indexOf("app");
-    const id = appIndex >= 0 ? parts[appIndex + 1] : parts[0] === "gem" ? parts[2] : "";
-    return /^[a-z0-9_-]{8,}$/i.test(id || "") ? id : "";
+    return location.pathname.match(/^\/(?:u\/\d+\/)?(?:app|gem\/[^/]+)\/([a-z0-9_-]{8,})\/?$/i)?.[1] || "";
   }
 
   async function collectGeminiConversationMessages(debugLog = null, options = {}) {
     const onProgress = typeof options.onProgress === "function" ? options.onProgress : () => {};
     const conversationId = getGeminiConversationId();
+    const conversationPath = location.pathname;
 
     if (!conversationId) {
       throw new Error("No conversation id was found in the current URL.");
@@ -51,24 +53,40 @@
     geminiUnreadableImages = 0;
     onProgress("Reading the conversation from Gemini...");
     await geminiWaitFor(() => geminiListTurns().length > 0, GEMINI_READY_TIMEOUT_MS, "Gemini did not show the conversation.");
+    const liveProgress = new Map();
+    const liveDeadline = Date.now() + GEMINI_LIVE_PROGRESS_TIMEOUT_MS;
+    await geminiCollectLiveProgress(onProgress, liveProgress, liveDeadline);
     const loaded = await geminiLoadAllTurns(onProgress);
     await geminiWaitFor(() => geminiTitleReady(), GEMINI_TITLE_TIMEOUT_MS, "").catch(() => {});
+    await geminiCollectLiveProgress(onProgress, liveProgress, liveDeadline);
 
-    const turns = geminiListTurns().map((container, index) => extractGeminiTurn(container, index));
+    if (location.pathname !== conversationPath) throw new Error("The Gemini conversation changed during export.");
+    const containers = geminiListTurns();
+    const turns = containers.map((container, index) => extractGeminiTurn(container, index));
     const messages = [];
-    turns.forEach((turn) => {
+    const pending = geminiReplyPending(containers.at(-1));
+    turns.forEach((turn, index) => {
+      const container = containers[index];
+      const saved = geminiObservedNotes.get(container);
+      let notes = liveProgress.get(turn.id) || liveProgress.get(container);
+      if (!pending && !turn.generating && turn.id && turn.assistant) {
+        if (notes) geminiObservedNotes.set(container, { conversationPath, id: turn.id, notes });
+        else if (saved?.conversationPath === conversationPath && saved.id === turn.id) notes = saved.notes;
+      }
       messages.push(geminiMessage(turn, "user", messages.length));
-      messages.push(geminiMessage(turn, "assistant", messages.length));
+      messages.push(geminiMessage(turn, "assistant", messages.length, notes));
     });
+    const noteCount = messages.reduce((total, message) => total + (message.agentTrace?.stats.notes || 0), 0);
+    const completeness = buildGeminiCompleteness(turns, loaded, pending, noteCount);
 
-    lastApiConversationTitle = cleanApiConversationTitle(geminiPageTitle());
+    lastApiConversationTitle = geminiPageTitle();
     debugLog?.event("geminiCapture.loaded", { conversationId, turns: turns.length, scrollRounds: loaded.rounds });
     onProgress(`Found ${messages.length} messages.`);
 
-    return { messages, completeness: buildGeminiCompleteness(turns, loaded), captureMode: "fast" };
+    return { messages, completeness, captureMode: "fast" };
   }
 
-  function geminiMessage(turn, role, index) {
+  function geminiMessage(turn, role, index, events = []) {
     const markdown = role === "user" ? turn.user : turn.assistant;
     return {
       id: `gemini-${turn.id || turn.index + 1}-${role}`,
@@ -79,7 +97,19 @@
       timestamp: "",
       preview: truncatePreview(markdown.replace(/\s+/g, " "), 120),
       markdown,
-      thinkingMarkdown: ""
+      thinkingMarkdown: events.length ? ["> **Gemini live progress**", ">", ...events.map((event) => `> - ${event.text}`)].join("\n") : "",
+      ...(events.length ? {
+        agentTrace: {
+          version: 2,
+          model: null,
+          startedAt: "",
+          finishedAt: "",
+          durationSeconds: null,
+          events,
+          stats: { events: events.length, notes: events.length },
+          sources: []
+        }
+      } : {})
     };
   }
 
@@ -106,7 +136,61 @@
   }
 
   function geminiIsGenerating() {
-    return Boolean(document.querySelector('button[aria-label="Stop response"], button[aria-label*="Stop"][class*="stop"], [data-test-id="stop-button"]'));
+    return Boolean(document.querySelector('button[aria-label="Stop response"], button[aria-label*="Stop"][class*="stop"], [data-test-id="stop-button"], model-response message-content [aria-busy="true"]'));
+  }
+
+  function geminiVisibleProgress(turn) {
+    const status = turn?.querySelector?.("model-response thinking-overlay .animated-thinking-content, pending-response .animated-thinking-content");
+    return status?.getClientRects().length ? status.innerText.trim() : "";
+  }
+
+  function geminiReplyPending(turn, visibleProgress = geminiVisibleProgress(turn)) {
+    const footer = turn?.querySelector?.("model-response .response-footer");
+    return Boolean(visibleProgress || turn?.querySelector?.("pending-response") || geminiIsGenerating()
+      || (footer && !geminiHasClass(footer, "complete")));
+  }
+
+  // The status overlay is removed when Gemini finishes. Read it while it is visible on this tab.
+  async function geminiCollectLiveProgress(onProgress, byTurn, deadline) {
+    const pending = () => {
+      const turn = geminiListTurns().at(-1);
+      const text = geminiVisibleProgress(turn);
+      const id = turn?.getAttribute("id");
+
+      // Gemini initially displays <pending-response> in a container without an ID.
+      if (id && byTurn.has(turn)) {
+        byTurn.set(id, byTurn.get(turn));
+        byTurn.delete(turn);
+      }
+      if (text && turn) {
+        const key = id || turn;
+        if (!byTurn.has(key)) byTurn.set(key, []);
+        const events = byTurn.get(key);
+        if (events.at(-1)?.text !== text) {
+          const now = Date.now();
+          const first = events.length ? Date.parse(events[0].at) : now;
+          events.push({
+            kind: "note",
+            channel: "progress",
+            text,
+            seq: events.length + 1,
+            at: new Date(now).toISOString(),
+            offsetSeconds: (now - first) / 1000
+          });
+        }
+      }
+      return geminiReplyPending(turn, text);
+    };
+
+    const remaining = deadline - Date.now();
+    if (pending() && remaining > 0) {
+      onProgress("Recording Gemini's live progress until the reply finishes...");
+      let idlePolls = 0;
+      await geminiWaitFor(() => {
+        idlePolls = pending() ? 0 : idlePolls + 1;
+        return idlePolls >= 3;
+      }, remaining, "").catch(() => {});
+    }
   }
 
   // PNG keeps a screenshot sharp; a very large picture falls back to JPEG so the bundle stays small.
@@ -126,11 +210,19 @@
   }
 
   function geminiPageTitle() {
-    return String(document.title || "").replace(/\s*-\s*Google Gemini\s*$/i, "").trim();
+    const conversationPath = location.pathname.replace(/\/$/, "");
+    const links = document.querySelectorAll('a.gem-nav-list-item[href], a[aria-current="page"][href], a[href*="/app/"], a[href*="/gem/"]');
+    for (const link of links) {
+      if (link.origin !== location.origin || link.pathname.replace(/\/$/, "") !== conversationPath) continue;
+      if (link.closest?.("message-content, user-query")) continue;
+      const title = cleanApiConversationTitle(link.getAttribute("aria-label")) || cleanApiConversationTitle(link.textContent);
+      if (title) return title;
+    }
+    return cleanApiConversationTitle(String(document.title || "").replace(/\s*[-–—|]\s*Google Gemini\s*$/i, ""));
   }
 
   function geminiTitleReady() {
-    return Boolean(cleanApiConversationTitle(geminiPageTitle()));
+    return Boolean(geminiPageTitle());
   }
 
   function geminiSleep(ms) {
@@ -153,21 +245,32 @@
   async function geminiLoadAllTurns(onProgress) {
     let last = -1;
     let stable = 0;
-    let max = 0;
+    const initial = geminiListTurns();
+    let max = initial.length;
+    const seen = new Set();
+    const remember = (turns) => {
+      for (const turn of turns) {
+        const id = turn.getAttribute("id");
+        if (id) seen.add(id);
+      }
+    };
+    remember(initial);
     let rounds = 0;
 
     while (stable < GEMINI_STABLE_ROUNDS && rounds < GEMINI_MAX_SCROLL_ROUNDS) {
       geminiScrollOlderIntoView();
       await geminiSleep(GEMINI_SCROLL_WAIT_MS);
       rounds += 1;
-      const count = geminiListTurns().length;
+      const current = geminiListTurns();
+      const count = current.length;
+      remember(current);
       max = Math.max(max, count);
       stable = count === last ? stable + 1 : 0;
       last = count;
       if (rounds % 5 === 0) onProgress(`Loading older turns... ${count} so far.`);
     }
 
-    return { rounds, turns: last, maxSeen: max, hitLimit: stable < GEMINI_STABLE_ROUNDS };
+    return { rounds, maxSeen: max, seen, hitLimit: stable < GEMINI_STABLE_ROUNDS };
   }
 
   // ---- one turn ----
@@ -432,7 +535,7 @@
 
   // ---- the check ----
 
-  function buildGeminiCompleteness(turns, loaded) {
+  function buildGeminiCompleteness(turns, loaded, latestReplyPending, noteCount) {
     const issues = [];
     const warnings = [];
 
@@ -450,20 +553,27 @@
       issues.push({ code: "empty-prompts", message: `${emptyPrompts} prompt(s) could not be read from the page.` });
     }
 
-    if (turns.some((turn) => turn.generating) || geminiIsGenerating()) {
+    if (latestReplyPending || turns.some((turn) => turn.generating)) {
       issues.push({ code: "response-in-progress", message: "Gemini is still writing a response in this conversation." });
     }
 
-    if (loaded.turns < loaded.maxSeen) {
-      issues.push({ code: "turns-unloaded", message: `The page dropped older turns while loading (${loaded.maxSeen} seen, ${loaded.turns} left).` });
+    const ids = turns.map((turn) => turn.id).filter(Boolean);
+    const remaining = new Set(ids);
+    if (turns.length < loaded.maxSeen || [...loaded.seen].some((id) => !remaining.has(id))) {
+      issues.push({ code: "turns-unloaded", message: `The page dropped older turns while loading (${Math.max(loaded.maxSeen, loaded.seen.size)} seen, ${turns.length} left).` });
+    }
+    if (ids.length !== remaining.size) {
+      issues.push({ code: "duplicate-turns", message: "Gemini showed duplicate turn IDs." });
     }
 
     if (loaded.hitLimit) {
-      warnings.push({ code: "load-limit", message: "The page was still loading older turns when the scroll limit was reached; the export may start later than the conversation does." });
+      issues.push({ code: "load-limit", message: "The page was still loading older turns when the scroll limit was reached." });
     }
 
     warnings.push({ code: "no-message-count", message: `Gemini does not report how many messages a conversation has, so this export holds the ${turns.length} turn(s) the page showed.` });
-    warnings.push({ code: "thinking-not-captured", message: "Gemini's collapsed thinking panel and source chips are not part of the export." });
+    warnings.push(noteCount
+      ? { code: "visible-progress-only", message: `Captured ${noteCount} visible Gemini status update(s). Separate thinking panels are outside this capture.` }
+      : { code: "thinking-not-captured", message: "No visible Gemini progress was observed. A finished page cannot replay past status updates." });
 
     if (geminiUnreadableImages) {
       warnings.push({ code: "images-not-embedded", message: `${geminiUnreadableImages} image(s) could not be read from the page and appear as links only.` });

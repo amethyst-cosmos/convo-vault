@@ -32,6 +32,12 @@ test("MCP server answers the handshake, lists tools and reports bad links as too
     assert.equal(bad.result.isError, true);
     assert.match(bad.result.content[0].text, /Only chatgpt\.com, grok\.com and gemini\.google\.com conversations/);
 
+    for (const url of ["file:///example", "example.jsonl"]) {
+      const local = await request("tools/call", { name: "export_conversation", arguments: { url } });
+      assert.equal(local.result.isError, true);
+      assert.match(local.result.content[0].text, /web conversation link/);
+    }
+
     const unknown = await request("nope");
     assert.equal(unknown.error.code, -32601);
   } finally {

@@ -65,7 +65,7 @@ export function openInBrowser(url, browser, options = {}) {
 
   // ego lite runs the job itself, in the background; it opens chat pages only.
   if (browser?.egoLite) {
-    if (/^https:\/\//.test(url)) openInEgoLite(url);
+    if (/^https:\/\//.test(url)) openInEgoLite(url, { reuseSpace: options.reuseEgoSpace });
     return;
   }
 

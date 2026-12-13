@@ -7,9 +7,9 @@
       return lastApiConversationTitle;
     }
 
-    // A batch exports conversations other than the one in the tab, so the tab title is not theirs.
-    if (activeExportContext?.conversationId) {
-      return "ChatGPT Conversation";
+    // Batch targets can differ from the open tab. Gemini's title was already checked during capture.
+    if (activeExportContext?.conversationId || getProviderId() === "gemini") {
+      return `${getProviderName()} Conversation`;
     }
 
     const documentTitle = cleanTitle(document.title);

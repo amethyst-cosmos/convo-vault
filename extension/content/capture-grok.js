@@ -8,6 +8,7 @@
   // The tree is what the export is checked against: every response on the chosen path
   // must come back, in order, or the integrity gate stops the export.
   const GROK_API_TIMEOUT_MS = 30000;
+  const GROK_REPLY_TIMEOUT_MS = 120000;
   const GROK_LOAD_BATCH = 50;
   const GROK_CITATION_RE = /<grok:render\b[^>]*type="render_inline_citation"[^>]*>\s*<argument name="citation_id">(\d+)<\/argument>\s*<\/grok:render>/g;
   const GROK_RENDER_RE = /<grok:render\b[\s\S]*?<\/grok:render>/g;
@@ -24,9 +25,30 @@
     }
 
     onProgress("Reading the conversation from Grok...");
+    const matchesPage = location.pathname.replace(/\/$/, "") === "/c/" + conversationId;
+    const pageState = () => {
+      if (!matchesPage) return null; // Batch jobs can target a different conversation.
+      if (location.pathname.replace(/\/$/, "") !== "/c/" + conversationId) {
+        throw new Error("The Grok conversation changed during export.");
+      }
+      return grokPageState();
+    };
+    if (pageState()?.writing) {
+      onProgress("Waiting for Grok to finish the latest answer...");
+      const deadline = Date.now() + GROK_REPLY_TIMEOUT_MS;
+      while (Date.now() < deadline && pageState()?.writing) {
+        await new Promise((resolve) => window.setTimeout(resolve, 350));
+      }
+    }
     const encodedId = encodeURIComponent(conversationId);
     const meta = await grokGetJson(`/rest/app-chat/conversations_v2/${encodedId}?includeWorkspaces=true&includeTaskResult=true`);
-    const tree = await grokGetJson(`/rest/app-chat/conversations/${encodedId}/response-node?includeThreads=true`);
+    const readTree = () => grokGetJson(`/rest/app-chat/conversations/${encodedId}/response-node?includeThreads=true`);
+    let tree = await readTree();
+    // A just-submitted question can appear before the server publishes its tree.
+    for (let retry = 0; retry < 2 && grokTreeBehind(tree.responseNodes, pageState()); retry += 1) {
+      await new Promise((resolve) => window.setTimeout(resolve, 750));
+      tree = await readTree();
+    }
     const nodes = Array.isArray(tree?.responseNodes) ? tree.responseNodes : [];
     const loaded = await grokLoadResponses(encodedId, nodes.map((node) => node.responseId));
 
@@ -35,10 +57,30 @@
 
     const path = chooseGrokPath(nodes, loaded);
     const messages = path.map((response, index) => grokResponseToMessage(response, index));
-    const completeness = buildGrokCompleteness({ nodes, loaded, path, messages, inflight: tree?.inflightResponses });
+    const completeness = buildGrokCompleteness({ nodes, loaded, path, messages, inflight: tree?.inflightResponses, page: pageState() });
 
     onProgress(`Found ${messages.length} messages.`);
     return { messages, completeness, captureMode: "fast" };
+  }
+
+  // Check only browser status and response IDs. All message text still comes from the API.
+  function grokPageState() {
+    const rows = document.querySelectorAll?.('[data-testid="chat-transcript-scroller"] :is([data-testid="user-message"],[data-testid="assistant-message"])') || [];
+    const ids = new Set();
+    for (const row of rows) {
+      const id = row.closest('[id^="response-"]')?.id.slice("response-".length);
+      if (id) ids.add(id);
+    }
+    const rid = new URLSearchParams(location.search).get("rid");
+    if (/^[a-f0-9-]{36}$/i.test(rid || "")) ids.add(rid);
+    const stop = document.querySelector('button[data-testid="composer-stop"], button[data-testid="stop-button"], button[aria-label="Stop"], button[aria-label="停止"]');
+    return { ids, count: rows.length, writing: Boolean(stop?.getClientRects().length) };
+  }
+
+  function grokTreeBehind(nodes, page) {
+    if (!page || !Array.isArray(nodes)) return false;
+    const ids = new Set(nodes.map((node) => node.responseId));
+    return page.count > nodes.length || [...page.ids].some((id) => !ids.has(id));
   }
 
   async function grokGetJson(path, init = {}) {
@@ -51,7 +93,10 @@
     });
 
     if (!response.ok) {
-      throw new Error(`Grok answered HTTP ${response.status} for ${path.split("?")[0].replace(/[0-9a-f-]{36}/g, "<id>")}.`);
+      const hint = [401, 403, 404].includes(response.status)
+        ? " Open the link in the selected browser and check that the signed-in account can view this conversation."
+        : "";
+      throw new Error(`Grok answered HTTP ${response.status} for ${path.split("?")[0].replace(/[0-9a-f-]{36}/g, "<id>")}.${hint}`);
     }
 
     return response.json();
@@ -103,7 +148,7 @@
   function grokResponseToMessage(response, index) {
     const role = ["human", "user"].includes(String(response.sender || "").toLowerCase()) ? "user" : "assistant";
     const markdown = role === "user" ? grokUserMarkdown(response) : grokAssistantMarkdown(response);
-    const agentTrace = role === "assistant" ? grokAgentTrace(response) : null;
+    const agentTrace = role === "assistant" ? grokAgentTrace(response, markdown) : null;
     const createdAt = Date.parse(response.createTime || "");
 
     return {
@@ -206,8 +251,47 @@
     return [markdown, ...extras, footnotes.join("\n")].filter(Boolean).join("\n\n");
   }
 
-  function grokAgentTrace(response) {
+  function grokSourceKey(value) {
+    try {
+      const url = new URL(value);
+      if (!["http:", "https:"].includes(url.protocol)) return "";
+      url.hash = "";
+      return url.href;
+    } catch (_) {
+      return "";
+    }
+  }
+
+  // Grok also writes plain URLs and Markdown links without emitting citation cards.
+  // Only mark a link if it matches a page Grok returned for this same answer.
+  function grokAnswerLinks(markdown) {
+    const text = markdown.replace(/```[\s\S]*?```|~~~[\s\S]*?~~~|`[^`\n]*`|!\[[^\]]*\]\([^)]+\)/g, " ");
+    const links = new Set();
+    for (const match of text.matchAll(/https?:\/\/[^\s<>"`\]，。；！？、）]+/gi)) {
+      let url = match[0].replace(/[.,;:!?*]+$/, "");
+      if (url.endsWith(")") && url.split(")").length > url.split("(").length) url = url.slice(0, -1);
+      const key = grokSourceKey(url);
+      if (key) links.add(key);
+    }
+    return links;
+  }
+
+  function grokAgentTrace(response, markdown) {
     const events = [];
+    const callsByCard = new Map();
+    const sourcesByUrl = new Map();
+    const explicit = grokTraceSources(response.citedWebSearchResults);
+    const citedUrls = new Set(explicit.map((source) => grokSourceKey(source.url)));
+    const links = grokAnswerLinks(markdown);
+    const addSource = (source, onlyCited = false) => {
+      const key = grokSourceKey(source.url);
+      const evidence = citedUrls.has(key) ? "grok" : links.has(key) ? "answer-link" : "";
+      if (!key || (onlyCited && !evidence) || sourcesByUrl.has(source.url)) return;
+      sourcesByUrl.set(source.url, {
+        url: source.url, title: source.title, domain: source.domain, cited: Boolean(evidence),
+        ...(evidence ? { citationEvidence: evidence } : {})
+      });
+    };
     const addThought = (text) => {
       const content = text.trim();
       if (content) events.push({ kind: "thought", summary: "", content });
@@ -219,21 +303,39 @@
         let offset = 0;
         for (const card of part.matchAll(GROK_TOOL_CARD_RE)) {
           addThought(part.slice(offset, card.index));
-          events.push(grokToolCardEvent(card[0]));
+          const call = grokToolCardEvent(card[0]);
+          events.push(call);
+          const cardId = card[0].match(/<xai:tool_usage_card_id>([^<]+)<\/xai:tool_usage_card_id>/)?.[1]?.trim();
+          if (cardId) callsByCard.set(cardId, { tool: call.tool, seq: events.length });
           offset = card.index + card[0].length;
         }
         addThought(part.slice(offset));
       }
+
+      // Grok associates search and opened-page results with the corresponding tool card.
+      for (const result of Array.isArray(step?.toolUsageResults) ? step.toolUsageResults : []) {
+        const sources = grokTraceSources(result?.webSearchResults?.results);
+        if (!sources.length) continue;
+        const call = callsByCard.get(result.toolUsageCardId);
+        events.push({
+          kind: "tool_result",
+          tool: call?.tool || "web",
+          ...(call ? { callSeq: call.seq } : {}),
+          sources
+        });
+        for (const source of sources) addSource(source);
+      }
     }
+    for (const source of explicit) addSource(source);
+    for (const source of grokTraceSources(response.webSearchResults)) addSource(source, true);
 
     const started = Date.parse(response.thinkingStartTime || "");
     const ended = Date.parse(response.thinkingEndTime || "");
     const durationSeconds = Number.isFinite(started) && Number.isFinite(ended) && ended >= started
       ? Math.round((ended - started) / 1000)
       : null;
-    if (!events.length && durationSeconds == null) return null;
+    if (!events.length && durationSeconds == null && !sourcesByUrl.size) return null;
 
-    const thoughts = events.filter((event) => event.kind === "thought").length;
     return {
       version: 2,
       model: response.model ? { slug: String(response.model) } : null,
@@ -241,19 +343,41 @@
       finishedAt: Number.isFinite(ended) ? new Date(ended).toISOString() : "",
       durationSeconds,
       events: events.map((event, index) => ({ seq: index + 1, offsetSeconds: null, ...event })),
-      stats: { events: events.length, thoughts, toolCalls: events.length - thoughts },
-      sources: []
+      stats: {
+        events: events.length,
+        thoughts: events.filter((event) => event.kind === "thought").length,
+        toolCalls: events.filter((event) => event.kind === "tool_call").length,
+        toolResults: events.filter((event) => event.kind === "tool_result").length,
+        sources: sourcesByUrl.size,
+        citedSources: [...sourcesByUrl.values()].filter((source) => source.cited).length
+      },
+      sources: [...sourcesByUrl.values()]
     };
   }
 
+  function grokTraceSources(results) {
+    if (!Array.isArray(results)) return [];
+    return results.flatMap((result) => {
+      try {
+        const url = new URL(result?.url);
+        if (!["https:", "http:"].includes(url.protocol)) return [];
+        return [{ url: result.url, title: String(result.title || ""), domain: url.hostname, snippet: String(result.preview || "") }];
+      } catch (_) {
+        return [];
+      }
+    });
+  }
+
   function grokThinkingMarkdown(trace) {
-    if (!trace) return "";
+    if (!trace || (!trace.events.length && trace.durationSeconds == null)) return "";
     const seconds = trace.durationSeconds;
     const duration = seconds >= 60 ? `${Math.floor(seconds / 60)}m ${seconds % 60}s` : `${seconds}s`;
     const head = `> 💭 **Thinking Process${seconds ? ` (Worked for ${duration})` : ""}**`;
-    const lines = trace.events.map((event) => event.kind === "thought"
-      ? `🧠 **推理思考**: ${event.content.replace(/\s+/g, " ")}`
-      : grokToolCardLine(event));
+    const lines = trace.events.map((event) => {
+      if (event.kind === "thought") return `🧠 **推理思考**: ${event.content.replace(/\s+/g, " ")}`;
+      if (event.kind === "tool_result") return `↩️ **工具结果**: ${event.tool} · ${event.sources.length} sources`;
+      return grokToolCardLine(event);
+    });
     return lines.length ? `${head}\n>\n${lines.map((line) => `> - ${line}`).join("\n")}` : head;
   }
 
@@ -287,7 +411,7 @@
 
   // The check the ChatGPT capture does against its message list, against Grok's tree: every
   // response in the tree came back, the chosen path is finished, and nothing is still being written.
-  function buildGrokCompleteness({ nodes, loaded, path, messages, inflight }) {
+  function buildGrokCompleteness({ nodes, loaded, path, messages, inflight, page }) {
     const issues = [];
     const warnings = [];
     const loadedIds = new Set(loaded.map((response) => response.responseId));
@@ -302,8 +426,17 @@
       issues.push({ code: "missing-responses", message: `Grok did not return ${missing.length} of ${nodes.length} messages.` });
     }
 
-    if (Array.isArray(inflight) && inflight.length) {
+    if (page?.writing || (Array.isArray(inflight) && inflight.length)) {
       issues.push({ code: "response-in-progress", message: "Grok is still writing a response in this conversation." });
+    }
+    if (grokTreeBehind(nodes, page)) {
+      issues.push({ code: "stale-tree", message: "Grok has not yet returned all messages visible on the current tab. Retry after the reply finishes." });
+    }
+    if (messages.at(-1)?.role === "user") {
+      issues.push({ code: "missing-answer", message: "Grok has not returned a reply to the latest question." });
+    }
+    if (nodes.length && (!path.length || new Set(nodes.map((node) => node.responseId)).size !== nodes.length)) {
+      issues.push({ code: "invalid-tree", message: "Grok returned duplicate response IDs or no readable conversation path." });
     }
 
     const unfinished = path.filter((response) => response.partial === true);

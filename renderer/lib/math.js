@@ -50,23 +50,28 @@ function installMathRules(md) {
   });
 
   md.inline.ruler.before("escape", "math_inline", (state, silent) => {
-    const marker = "\\(";
-
-    if (state.src.slice(state.pos, state.pos + marker.length) !== marker) {
+    const dollar = state.src[state.pos] === "$";
+    if (!dollar && !state.src.startsWith("\\(", state.pos)) {
       return false;
     }
-
-    const close = state.src.indexOf("\\)", state.pos + marker.length);
-    if (close < 0) {
+    const start = state.pos + (dollar ? 1 : 2);
+    const close = state.src.indexOf(dollar ? "$" : "\\)", start);
+    if (close < 0 || close >= state.posMax) {
       return false;
     }
+    const content = state.src.slice(start, close);
+    // Gemini exports inline LaTeX with single dollars. Preserve ordinary prices,
+    // unmatched delimiters, multiline text and code examples verbatim.
+    if (dollar && (!content || state.src[state.pos - 1] === "$" || /^\s|\s$|[\n`]|\\$/.test(content)
+      || /[\d$]/.test(state.src[close + 1] || "")
+      || !(/^[a-z]$/i.test(content) || /[=^_+*/<>-]|\\[a-z]+/i.test(content)))) return false;
 
     if (!silent) {
       const token = state.push("math_inline", "math", 0);
-      token.content = state.src.slice(state.pos + marker.length, close).trim();
+      token.content = content.trim();
     }
 
-    state.pos = close + 2;
+    state.pos = close + (dollar ? 1 : 2);
     return true;
   });
 
@@ -277,6 +282,7 @@ function mathCommandToText(command) {
     neq: "≠",
     approx: "≈",
     times: "×",
+    div: "÷",
     cdot: "·",
     pm: "±",
     to: "→",

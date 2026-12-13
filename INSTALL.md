@@ -8,9 +8,11 @@ A Chinese version is in [INSTALL.zh-CN.md](INSTALL.zh-CN.md).
 
 ### Portable release ZIP
 
-Choose a local folder for the program. Download the versioned ZIP and its SHA-256 checksum from [GitHub Releases](https://github.com/amethyst-cosmos/convo-vault/releases), verify the ZIP, and extract it into that folder. The bundle includes the built extension and renderer dependencies and needs Node.js 20 or newer.
+Choose a local folder for the program. Download `convo-vault-<version>.zip` and its SHA-256 checksum from [GitHub Releases](https://github.com/amethyst-cosmos/convo-vault/releases), verify the ZIP, and extract it into that folder. The bundle includes the built extension and renderer dependencies and needs Node.js 20 or newer.
 
 From the extracted folder, run `node cli/convo-vault.mjs setup --verify --no-open`. This records the path for the skill and verifies that the local renderer responds. Prepare the browser once as described below. Choose where to save exported conversations separately.
+
+PDF rendering requires a local Chrome, Edge, Brave or Chromium installation. This also applies when you use ego lite to read the chat. If the browser is in a custom location, set `CGCE_RENDER_BROWSER_PATH` to its executable before starting the renderer. For data-only exports, add `--no-pdf`.
 
 ### Source checkout
 
@@ -33,7 +35,7 @@ From the extracted folder, run `node cli/convo-vault.mjs setup --verify --no-ope
 
    **ego lite (recommended).** If `ego-browser --version` prints a version, the user has [ego lite](https://lite.ego.app/). `setup` picks it and says so, and no extension is needed: skip step 5 and only ask the user to sign in to the chat site in ego lite. If the user has no ego lite yet, recommend it: with it there is no manual browser step at all.
 5. **Chrome, Edge or Brave only: ask the user to load the extension. This is the only manual step, and it happens once.**
-   1. Open the extensions page (`chrome://extensions` or `edge://extensions`) and turn on **Developer mode**.
+   1. Open the extensions page (`chrome://extensions`, `edge://extensions` or `brave://extensions`) and turn on **Developer mode**.
    2. Click **Load unpacked** and choose `<location>/dist/convo-vault-extension`.
    3. Sign in to the chat site (ChatGPT, Grok or Gemini) in that browser.
 
@@ -66,8 +68,9 @@ An agent that is sandboxed to its working folder will need the user's approval t
 
 ## Update and troubleshoot
 
-- Update: `node <location>/cli/convo-vault.mjs update` pulls the latest code, reinstalls and reloads the extension by itself. Only if it says the extension did not take the reload, ask the user to click reload on the extensions page once. ego lite needs nothing: every export runs the current version.
-- Check: `node <location>/cli/convo-vault.mjs doctor`.
+- **Git checkout.** Run `node <location>/cli/convo-vault.mjs update`. It pulls the latest code, runs setup and reloads the browser extension when applicable. If the extension fails to answer, reload it once on the browser's Extensions page. ego lite uses the current build on the next export.
+- **Portable ZIP.** Download and verify the new ZIP from [GitHub Releases](https://github.com/amethyst-cosmos/convo-vault/releases). Extract it to a new folder and run `node cli/convo-vault.mjs setup --verify --no-open` there. If an older renderer is still running, wait for active exports to finish, run `node cli/convo-vault.mjs backend stop` and retry setup. For Chrome, Edge or Brave, load the extension from the new folder and disable the old copy.
+- Run `node <location>/cli/convo-vault.mjs doctor` to check the installation. For a [GitHub issue](https://github.com/amethyst-cosmos/convo-vault/issues/new/choose), run `node <location>/cli/convo-vault.mjs doctor --debug-pack` and share the `diagnostics.json` inside the ZIP. It contains version and check results. Review any error text before posting.
 - The renderer starts automatically on export and exits when idle. Its log is `<location>/.convo-vault/backend.log`.
 
 ## Do not

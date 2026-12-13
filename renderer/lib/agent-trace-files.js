@@ -26,12 +26,13 @@ function buildAgentTraceFile(payload) {
     `thought events are ${provider.name}'s stored reasoning summaries, not hidden chain-of-thought.`
   ];
   if (provider.id === "chatgpt") notes.push(HIDDEN_INPUT_NOTE);
-  if (provider.id === "grok") notes.push("The Grok trace contains recorded thought text and tool calls. Separate tool results and per-step timing are outside this capture.");
-  if (provider.id === "gemini") notes.push("The Gemini exporter currently captures answers and images. Its separate thinking panel is not captured.");
+  if (provider.id === "grok") notes.push("Sources marked cited were identified by Grok or linked in the answer and matched to its returned results. Per-step timing is unavailable.");
+  if (provider.id === "gemini") notes.push("Gemini progress notes preserve visible status updates observed during export in this tab. A reloaded page cannot replay them.");
   return {
     schema: "convo-vault/agent-trace",
     version: 2,
     conversation: {
+      provider: provider.id,
       title: payload.title || `${provider.name} Conversation`,
       source: payload.source || "",
       exportedAt: payload.exportedAt || "",
@@ -61,7 +62,7 @@ function collectTraceTurns(messages) {
       return;
     }
     const trace = message.agentTrace;
-    if (message.role !== "assistant" || trace?.version !== 2 || (!trace.events?.length && trace.durationSeconds == null)) {
+    if (message.role !== "assistant" || trace?.version !== 2 || (!trace.events?.length && trace.durationSeconds == null && !trace.sources?.length)) {
       return;
     }
     turns.push({

@@ -5,7 +5,8 @@ body:
   - type: markdown
     attributes:
       value: |
-        Exports contain your whole conversation. Please remove anything private before pasting logs or files.
+        For installation or export diagnostics, run `node cli/convo-vault.mjs doctor --debug-pack`.
+        Share the `diagnostics.json` inside that ZIP. Review error text for private information before posting.
   - type: input
     id: version
     attributes:
@@ -44,5 +45,6 @@ body:
   - type: textarea
     id: doctor
     attributes:
-      label: Output of `node cli/convo-vault.mjs doctor`
-      render: text
+      label: Diagnostics (optional)
+      description: Paste diagnostics.json from the debug pack.
+      render: json

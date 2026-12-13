@@ -18,6 +18,8 @@ test("CLI exports a conversation through the extension job flow", async (t) => {
   const home = await mkdtemp(path.join(os.tmpdir(), "convo-vault-cli-home-"));
   const outDir = await mkdtemp(path.join(os.tmpdir(), "convo-vault-cli-out-"));
   const configPath = path.join(home, "config.json");
+  // A user may have kept the unpacked directory and discarded the original ZIP.
+  await mkdir(path.join(outDir, "Fixture conversation"));
   await writeFile(configPath, JSON.stringify({ exportLocale: "ja-JP", recentExportLocale: "de-DE" }));
   const env = {
     ...process.env,
@@ -74,11 +76,12 @@ test("CLI exports a conversation through the extension job flow", async (t) => {
   assert.equal(prepared.ok, true, await prepared.clone().text());
 
   assert.equal(await exited, 0, stderr);
-  assert.match(stdout, /Zip:\s+.*Fixture conversation\.zip/);
-  const folder = await readdir(path.join(outDir, "Fixture conversation"));
+  assert.match(stdout, /Zip:\s+.*Fixture conversation \(1\)\.zip/);
+  assert.deepEqual(await readdir(path.join(outDir, "Fixture conversation")), []);
+  const folder = await readdir(path.join(outDir, "Fixture conversation (1)"));
   assert.ok(folder.some((name) => name.endsWith(".md")), folder.join(", "));
   assert.ok(folder.some((name) => name.endsWith(".pdf")), folder.join(", "));
-  const exportFolder = path.join(outDir, "Fixture conversation");
+  const exportFolder = path.join(outDir, "Fixture conversation (1)");
   assert.match(await readFile(path.join(exportFolder, "Fixture conversation.decision-path.md"), "utf8"), /^# Processus de décision/);
   const conversation = JSON.parse(await readFile(path.join(exportFolder, "Fixture conversation.conversation.json"), "utf8"));
   assert.equal(conversation.language, "es-ES");
@@ -116,14 +119,24 @@ test("--no-pdf exports a data-only bundle without needing a PDF renderer", async
   assert.equal(claimed.options.pdf, false);
   assert.equal(claimed.options.files, true, "--files asks the extension to download uploaded and generated files");
 
+  const png = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/p9sAAAAASUVORK5CYII=";
+  const payload = {
+    ...fixture,
+    messages: [...fixture.messages, {
+      role: "assistant",
+      markdown: `![A card](${png})\n\n![Another card](${png})`,
+      imagesEmbedded: 2
+    }]
+  };
   const prepared = await fetch(`http://127.0.0.1:${port}/prepare-render-bundle`, {
     method: "POST",
     headers: { "Content-Type": "application/json", "X-Convo-Vault-Token": claimed.token },
-    body: JSON.stringify({ jobId, skipPdf: true, exportPayload: fixture, fileName: "Data only.zip" })
+    body: JSON.stringify({ jobId, skipPdf: true, exportPayload: payload, fileName: "Data only.zip" })
   });
   assert.equal(prepared.ok, true, await prepared.clone().text());
 
   assert.equal(await exited, 0, stderr);
+  assert.match(stdout, /Images:\s+1 embedded/, "the CLI counts the deduplicated file once");
   const names = (await readdir(outDir)).sort();
   assert.deepEqual(names, ["Data only.zip"], "--no-extract keeps only the zip");
   const entries = readZip(path.join(outDir, "Data only.zip")).entries.map((entry) => entry.name);
@@ -186,6 +199,41 @@ test("the renderer started for the CLI exits by itself when idle", async () => {
 });
 
 const manifestVersion = JSON.parse(await readFile(path.join(repoRoot, "extension", "manifest.json"), "utf8")).version;
+
+test("a missing PDF browser is reported before opening an export tab", async (t) => {
+  const requests = [];
+  const server = http.createServer((req, res) => {
+    requests.push(req.url);
+    res.setHeader("Content-Type", "application/json");
+    res.end(JSON.stringify({ version: manifestVersion, capabilities: ["jobs"], pdfBrowserAvailable: false }));
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => server.close());
+  const home = await mkdtemp(path.join(os.tmpdir(), "convo-vault-pdf-browser-"));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const env = { CONVO_VAULT_HOME: home, CGCE_ADVANCED_PDF_PORT: String(server.address().port) };
+
+  for (const target of [["fixture-conversation-1"], ["--project", "example"]]) {
+    const result = await run(["export", ...target, "--browser", "ego"], env);
+    assert.equal(result.status, 1, result.stdout + result.stderr);
+    assert.match(result.stderr, /--no-pdf/);
+    assert.doesNotMatch(result.stderr, /not opening a browser/);
+  }
+  assert.deepEqual(requests, ["/health", "/health"]);
+
+  const setup = await run(["setup", "--verify", "--browser", "ego", "--no-skill", "--no-open"], env);
+  assert.equal(setup.status, 0, setup.stderr);
+  assert.match(setup.stdout, /PDF: +.*--no-pdf/);
+});
+
+test("reload in Ego Lite uses the current build without starting the renderer", async (t) => {
+  const home = await mkdtemp(path.join(os.tmpdir(), "convo-vault-ego-reload-"));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const result = await run(["reload", "--browser", "ego"], { CONVO_VAULT_HOME: home });
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /runs the current Convo Vault build/);
+  assert.equal(result.stderr, "");
+});
 
 // Runs `verify` against a simulated extension that claims the ping job and then reports `statusMessage`
 // (null = claims only, like an extension that sends no status at all).
@@ -277,14 +325,15 @@ test("setup keeps going when the skill folders cannot be written, and --no-skill
 });
 
 test("CLI rejects links that are not ChatGPT conversations", async () => {
-  for (const input of ["https://example.com/c/abcdefgh", "https://chatgpt.com/", "not a link"]) {
+  for (const input of ["https://example.com/c/abcdefgh", "https://chatgpt.com/", "not a link",
+    "http://chatgpt.com/c/abcdefgh", "https://user:sample@chatgpt.com/c/abcdefgh", "https://grok.com:8000/c/abcdefgh"]) {
     const result = await run(["export", input]);
     assert.notEqual(result.status, 0, input);
     assert.match(result.stderr, /Error:/);
   }
 });
 
-test("the skill folder installs anywhere, with its own path in SKILL.md and a launcher that finds the project", async (t) => {
+test("custom Skill installs keep personal directories out of SKILL.md and resolve the project", async (t) => {
   const target = await mkdtemp(path.join(os.tmpdir(), "convo-vault-skill-"));
   t.after(() => rm(target, { recursive: true, force: true }));
 
@@ -297,7 +346,8 @@ test("the skill folder installs anywhere, with its own path in SKILL.md and a la
 
   const skillDir = path.join(target, "convo-vault-skill");
   const skill = await readFile(path.join(skillDir, "SKILL.md"), "utf8");
-  assert.ok(skill.includes(`node "${skillDir}/scripts/run.mjs" export`), "SKILL.md carries the folder path");
+  assert.ok(skill.includes('node "./scripts/run.mjs" export'));
+  assert.ok(!skill.includes(target));
   assert.ok(!skill.includes("{{SKILL_DIR}}"));
   assert.match(await readFile(path.join(skillDir, "agents", "openai.yaml"), "utf8"), /display_name: "Convo Vault Skill"/);
 
@@ -310,7 +360,39 @@ test("the skill folder installs anywhere, with its own path in SKILL.md and a la
   assert.match(help.stdout, /convo-vault export/);
 });
 
-test("installing the skill removes the old convo-vault folder, and only when it is this skill", async (t) => {
+test("Codex and Claude install portable paths and launch with home-relative and legacy config", async (t) => {
+  const home = await mkdtemp(path.join(os.tmpdir(), "cv-private-home-"));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const config = path.join(home, ".convo-vault");
+  const env = { ...process.env, HOME: home, USERPROFILE: home, CONVO_VAULT_HOME: config, CONVO_VAULT_DIR: "" };
+  const installed = await run(["skill", "install", "--agents", "all"], env);
+  assert.equal(installed.status, 0, installed.stderr);
+  const project = path.join(home, "Demo Project");
+  await mkdir(path.join(project, "cli"), { recursive: true });
+  await writeFile(path.join(project, "cli", "convo-vault.mjs"), 'console.log("test-project-ok");');
+  const cfg = spawnSync(process.execPath, ["--input-type=module", "-e",
+    'import { writeConfig } from "./cli/lib/config.mjs"; await writeConfig({ repo: process.argv[1] })', project],
+  { cwd: repoRoot, encoding: "utf8", env });
+  assert.equal(cfg.status, 0, cfg.stderr);
+  const configFile = path.join(config, "config.json");
+  assert.equal(JSON.parse(await readFile(configFile, "utf8")).repo, "~/Demo Project");
+  // A missing project must fail locally in this test, never attempt a real clone.
+  for (const dir of [".codex", ".claude"]) {
+    const skillDir = path.join(home, dir, "skills", "convo-vault-skill");
+    const doc = await readFile(path.join(skillDir, "SKILL.md"), "utf8");
+    assert.ok(doc.includes(`$HOME/${dir}/skills/convo-vault-skill/scripts/run.mjs`));
+    assert.ok(!doc.includes(home));
+    for (const repo of ["~/Demo Project", project]) {
+      await writeFile(configFile, JSON.stringify({ repo }));
+      const result = spawnSync(process.execPath, [path.join(skillDir, "scripts", "run.mjs"), "help"],
+        { cwd: home, env: { ...env, PATH: "" }, encoding: "utf8" });
+      assert.equal(result.status, 0, result.stderr);
+      assert.match(result.stdout, /test-project-ok/);
+    }
+  }
+});
+
+test("installing the Skill preserves other copies, including a catalog Skill with the old name", async (t) => {
   const target = await mkdtemp(path.join(os.tmpdir(), "convo-vault-skill-legacy-"));
   t.after(() => rm(target, { recursive: true, force: true }));
   await mkdir(path.join(target, "convo-vault"), { recursive: true });
@@ -318,7 +400,7 @@ test("installing the skill removes the old convo-vault folder, and only when it 
   await mkdir(path.join(target, "other"), { recursive: true });
 
   assert.equal((await run(["skill", "install", "--dir", target])).status, 0);
-  assert.equal(await stat(path.join(target, "convo-vault")).then(() => true, () => false), false, "old folder removed");
+  assert.equal(await stat(path.join(target, "convo-vault")).then(() => true, () => false), true, "other distribution preserved");
   assert.equal(await stat(path.join(target, "convo-vault-skill", "SKILL.md")).then(() => true, () => false), true);
   assert.equal(await stat(path.join(target, "other")).then(() => true, () => false), true, "other folders untouched");
 });
@@ -366,3 +448,21 @@ function getAvailablePort() {
     });
   });
 }
+
+test("an export without an installation does not download software", async (t) => {
+  const home = await mkdtemp(path.join(os.tmpdir(), "cv-empty-"));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const script = path.join(repoRoot, "skills/convo-vault-skill/scripts/run.mjs");
+  const result = spawnSync(process.execPath, [script, "export", "abcdefgh"], {
+    cwd: home, encoding: "utf8", env: { ...process.env, HOME: home, USERPROFILE: home, PATH: "",
+      CONVO_VAULT_HOME: home, CONVO_VAULT_DIR: "" }
+  });
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /No installation found/);
+  for (const action of ["setup", "update", "backend", "skill"]) {
+    const blocked = spawnSync(process.execPath, [script, action], { cwd: home, encoding: "utf8" });
+    assert.equal(blocked.status, 1);
+    assert.match(blocked.stderr, /maintenance separately/);
+  }
+  assert.deepEqual(await readdir(home), []);
+});

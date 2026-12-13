@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 
 const repoRoot = path.resolve(import.meta.dirname, "..");
 const read = (file) => readFile(path.join(repoRoot, "extension", "content", file), "utf8");
-const ROBOT = "https://assets.grok.com/users/e001d77b/generated/356f44f8/image.jpg";
+const ROBOT = "https://assets.grok.com/users/00000005/generated/00000006/image.jpg";
 
 // provider.js with the helpers it uses in the real build: a fake page fetch, blobToDataUri and the URL extractor.
 async function loadProvider(hostname, answers = []) {

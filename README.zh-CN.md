@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <img alt="version" src="https://img.shields.io/badge/version-0.17.6-6d4aff?style=flat-square">
+  <img alt="version" src="https://img.shields.io/badge/version-0.17.18-6d4aff?style=flat-square">
   <img alt="Chrome MV3" src="https://img.shields.io/badge/Chrome-Manifest%20V3-4285f4?style=flat-square">
   <img alt="Node" src="https://img.shields.io/badge/Node-%E2%89%A5%2020-3c873a?style=flat-square">
   <a href="LICENSE"><img alt="license" src="https://img.shields.io/badge/license-MIT-blue?style=flat-square"></a>
@@ -24,7 +24,7 @@
   <a href="CHANGELOG.zh-CN.md">更新日志</a>
 </p>
 
-当前版本：`0.17.6`
+当前版本：`0.17.18`
 
 **Convo Vault 是一个聊天导出工具，可以把 ChatGPT、Grok、Gemini 的对话导出成你自己的文件夹。** 一段重要的 AI 长对话里，常常混着代码、表格、图片、文件和一大段思考过程。手动复制太痛苦，丢给在线转换工具又不放心。
 
@@ -46,7 +46,7 @@ ego lite 是一个允许本地程序操作网页的 Chromium 浏览器。Convo V
 | 更新之后 | 立即运行新版本 | 扩展自动重新加载 |
 | 导出结果 | 同样的文件夹 | 同样的文件夹 |
 
-装了 ego lite 时，命令行和 skill 会自动用它；也可以用 `--browser ego` 明确指定。Chrome、Edge、Brave 装好扩展后照常可用。
+导出网页时，命令行和 Skill 会优先使用已安装的 ego lite；也可以用 `--browser ego` 明确指定。Chrome、Edge、Brave 装好扩展后照常可用。
 
 ## 支持的聊天网站
 
@@ -99,9 +99,11 @@ Agent 会克隆项目、安装依赖、构建扩展、安装 skill，并运行�
 
 **Chrome、Edge 或 Brave：加载一次扩展。** 这些浏览器不允许程序自动安装未上架的扩展，所以这一步要手动：
 
-1. 打开扩展页面（`chrome://extensions` 或 `edge://extensions`），开启右上角“开发者模式”
+1. 打开扩展页面（`chrome://extensions`、`edge://extensions` 或 `brave://extensions`），开启右上角“开发者模式”
 2. 点“加载已解压的扩展程序”，选择 `~/convo-vault/dist/convo-vault-extension`
 3. 在这个浏览器里登录你的聊天网站（ChatGPT、Grok 或 Gemini）
+
+**生成 PDF** 需要本机安装 Chrome、Edge、Brave 或 Chromium，即使用 Ego Lite 读取对话也是如此。CLI 加 `--no-pdf` 可仅导出 Markdown 和结构化数据。运行 `node cli/convo-vault.mjs doctor` 可检查浏览器是否被识别。
 
 ### 三、开始用
 
@@ -134,7 +136,8 @@ node cli/convo-vault.mjs verify    # 加载扩展后运行，确认浏览器里�
 | 环境 | 支持 | 方式 |
 | --- | :---: | --- |
 | Claude Code、Claude 桌面版的 Code 标签、Codex | ✅ | skill，`setup` 自动安装 |
-| Claude 桌面版的普通聊天、Cursor 等支持本地 MCP 的客户端 | ✅ | `node cli/convo-vault.mjs mcp install`，在聊天里发链接或截图 |
+| Claude 桌面版的普通聊天 | ✅ | `node cli/convo-vault.mjs mcp install`，在聊天里发链接或截图 |
+| Cursor 等支持本地 MCP 的客户端 | ✅ | 把 `node cli/convo-vault.mjs mcp config` 输出的配置复制到客户端 |
 | claude.ai、ChatGPT、Grok、Gemini 的网页（含 Agent 模式） | ❌ | 它们跑在云端沙盒里，碰不到你电脑上的浏览器和本地服务 |
 
 ## 它是怎么做到不用点的
@@ -155,14 +158,14 @@ flowchart LR
 - 扩展（在 ego lite 里是命令行在页面中运行的同一份代码）认领任务，用页面里已登录的会话抓取对话，通过完整性检查后交给渲染服务，完成后自动关掉标签页
 - 抓取不完整时任务会失败并说明缺了什么，不会静默导出残缺内容
 
-skill 是自成一体的文件夹 `skills/convo-vault-skill`，可以复制到任何地方，或运行 `node cli/convo-vault.mjs skill install --dir <文件夹>`。它自带的启动脚本会自己找到项目，第一次用时自动从 GitHub 安装。
+skill 是自成一体的文件夹 `skills/convo-vault-skill`，可以复制到任何地方，或运行 `node cli/convo-vault.mjs skill install --dir <文件夹>`。启动脚本会查找已安装的程序。若找不到，请先按[安装说明](INSTALL.zh-CN.md)验证并安装程序。
 
 ### 分发入口
 
-- [GitHub Releases](https://github.com/amethyst-cosmos/convo-vault/releases/latest) 提供带版本号的便携安装包、SHA-256 校验文件和桌面 MCP 安装包。
+- [GitHub Releases](https://github.com/amethyst-cosmos/convo-vault/releases/latest) 提供带版本号的便携安装包、独立 Skill ZIP、SHA-256 校验文件和桌面 MCP 安装包。
 - [skills.sh](https://www.skills.sh/amethyst-cosmos/convo-vault/convo-vault) 收录本仓库的 Agent Skill，可用 `npx skills add amethyst-cosmos/convo-vault --skill convo-vault` 安装。
-- [ClawHub](https://clawhub.ai/violet-amethyst/convo-vault) 提供 OpenClaw 的安装入口，目录里的 Skill 版本独立于 Convo Vault 程序版本。
-- [Agensi](https://www.agensi.io/skills/convo-vault-chat-exporter) 提供纯文字版 Agent Skill，指导 Agent 从 GitHub 源码或便携 ZIP 安装。
+- [ClawHub](https://clawhub.ai/violet-amethyst/skills/convo-vault) 提供 OpenClaw 的安装入口，目录里的 Skill 版本独立于 Convo Vault 程序版本。
+- [Agensi](https://www.agensi.io/skills/convo-vault-chat-exporter) 提供纯文字版 Agent Skill，指导 Agent 使用校验过的便携 ZIP 安装。
 - [官方 MCP Registry](https://registry.modelcontextprotocol.io/v0.1/servers?search=io.github.amethyst-cosmos%2Fconvo-vault) 收录 `io.github.amethyst-cosmos/convo-vault`，指向 GitHub 上带版本号的本地 MCP 安装包。
 
 在 Ego Lite 中登录聊天网站即可免扩展导出。Chrome、Edge、Brave 首次使用需手动加载一次扩展。
@@ -202,7 +205,7 @@ Gemini 的对话也可以：把 `https://gemini.google.com/app/<id>` 链接给 A
 
 ## 命令行
 
-运行 `npx skills add amethyst-cosmos/convo-vault --skill convo-vault` 可以安装通用 Agent Skill。支持桌面安装包的 MCP 客户端可以使用 [GitHub Releases](https://github.com/amethyst-cosmos/convo-vault/releases) 上的 `.mcpb`。导出需要在 Ego Lite 里登录聊天网站，或使用已加载 Convo Vault 扩展并登录的浏览器。
+运行 `npx skills add amethyst-cosmos/convo-vault --skill convo-vault` 可以安装通用 Agent Skill。支持桌面安装包的 MCP 客户端可以使用 [GitHub Releases](https://github.com/amethyst-cosmos/convo-vault/releases) 上的 `.mcpb`。网页导出需要在 Ego Lite 里登录聊天网站，或使用已加载 Convo Vault 扩展并登录的浏览器。
 
 ```bash
 node cli/convo-vault.mjs export https://chatgpt.com/c/<id>         # 链接（ChatGPT、Grok、Gemini）或 ChatGPT 的对话 id 都行
@@ -241,9 +244,17 @@ node cli/convo-vault.mjs export --project "Research" --files-for "发票,报告"
 
 ChatGPT 和 Grok：Convo Vault 读的是网站自己的对话接口，也就是页面画出来的那份数据。它不会滚动或点击页面，所以很长的对话几秒就读完，标签页放在后台也行。读完后会对照网站的消息清单（ChatGPT 按消息 id，Grok 按回复树），缺任何一条都会拦截并说明。Gemini 没有这样的接口，所以读的是页面本身，并且要先滚动（见上面的 Gemini 一节）。
 
-ChatGPT 和 Grok 的轨迹按顺序保存平台提供的思考与工具活动，并分别统计有正文与只有标题的思考条目。轨迹的范围取决于平台保存的数据，Gemini 的独立思考面板目前未采集。上传和生成的文件列在清单里，需要时可通过 `--files` 下载。
+ChatGPT 和 Grok 的轨迹按顺序保存平台提供的思考摘要与工具活动。Grok 保存的搜索和打开网页操作会关联到对应的结果。上传和生成的 ChatGPT 文件列在清单里，需要时可通过 `--files` 下载。
+
+在 Gemini 正生成回复的标签页启动导出，可以把「正在搜索网络」等可见状态保存成带时间的进度记录。导出会等待回复完成。同一回答仍保留在原标签页时，再次导出可以复用已记录的进度。刷新页面会清除这些记录。启动前已消失的状态和独立思考面板里的内容无法通过这种方式恢复。
+
+Grok 会核对当前对话页上的消息 ID 和接口返回的回复树。若接口尚未同步，请等回复完成后重试。轨迹会标出 Grok 提供的引用和正文中能匹配本轮返回来源的链接。
+
+使用 Ego Lite 时，把 `CONVO_VAULT_EGO_SPACE` 设为当前 Agent 管理的 Space 编号，再加 `--browser ego` 导出单个对话链接。CLI 会复用匹配的标签页，让该页继续生成回复。`list`、`verify` 和项目导出各自打开任务标签页。
 
 ## 安全与隐私
+
+分发软件时，请使用当前版本的发布包。安装后的 Skill 说明使用主目录变量或相对路径。本机配置、日志和个人归档应单独保管。分享导出结果前，请检查原始对话链接、正文、命令和附件。重命名 ZIP 不会隐藏这些内容。
 
 - Convo Vault 只读取当前打开的聊天页面（chatgpt.com、grok.com 或 gemini.google.com），通过扩展，或在 ego lite 里直接读取；不使用任何远程转换服务
 - PDF、Markdown 和 zip 都在本机生成；运行时数据放在 `.convo-vault/`，不会进 Git

@@ -8,9 +8,11 @@
 
 ### 使用便携发布包
 
-先选一个存放程序的本地文件夹。从 [GitHub Releases](https://github.com/amethyst-cosmos/convo-vault/releases) 下载指定版本的 ZIP 和 SHA-256 校验文件，核对后解压到该文件夹。包内有预构建的扩展及渲染依赖，电脑需要 Node.js 20 或更新版本。
+先选一个存放程序的本地文件夹。从 [GitHub Releases](https://github.com/amethyst-cosmos/convo-vault/releases) 下载指定版本的 `convo-vault-<版本>.zip` 和 SHA-256 校验文件，核对后解压到该文件夹。包内有预构建的扩展及渲染依赖，电脑需要 Node.js 20 或更新版本。
 
 在解压后的目录运行 `node cli/convo-vault.mjs setup --verify --no-open`。它会自动检查本地渲染服务是否响应，并记录安装位置，方便 Skill 之后直接调用。浏览器按下方步骤首次准备一次，每次导出的文件可以另选保存目录。
+
+生成 PDF 需要本机安装 Chrome、Edge、Brave 或 Chromium，即使用 Ego Lite 读取对话也是如此。浏览器安装在自定义位置时，可在启动渲染服务前将 `CGCE_RENDER_BROWSER_PATH` 设为浏览器的可执行文件路径。仅导出数据时加 `--no-pdf`。
 
 ### 从源码安装
 
@@ -33,7 +35,7 @@
 
    **ego lite（推荐）。** 如果 `ego-browser --version` 能打印出版本号，说明用户装了 [ego lite](https://lite.ego.app/)。`setup` 会选用它并提示，不需要扩展：跳过第 5 步，只请用户在 ego lite 里登录聊天网站。用户还没有 ego lite 时可以推荐给他们：用它就完全没有需要手动的浏览器步骤。
 5. **仅 Chrome、Edge、Brave：让用户在浏览器里加载扩展（只此一步需要人手，一次性）**：
-   1. 打开扩展页面（`chrome://extensions` 或 `edge://extensions`），开启右上角“开发者模式”；
+   1. 打开扩展页面（`chrome://extensions`、`edge://extensions` 或 `brave://extensions`），开启右上角“开发者模式”；
    2. 点“加载已解压的扩展程序”，选择 `<位置>/dist/convo-vault-extension`；
    3. 在这个浏览器里登录聊天网站（ChatGPT、Grok 或 Gemini）。
 
@@ -66,8 +68,9 @@ node <位置>/cli/convo-vault.mjs export "<链接>"
 
 ## 更新与排错
 
-- 更新：`node <位置>/cli/convo-vault.mjs update`（拉取最新代码、重新安装，并让扩展自己重新加载）；只有输出说扩展没有重新加载时，才请用户在扩展页面点一次重新加载。ego lite 什么都不用做：每次导出都运行当前版本。
-- 自检：`node <位置>/cli/convo-vault.mjs doctor`。
+- **Git 克隆安装。** 运行 `node <位置>/cli/convo-vault.mjs update`，拉取代码、重新安装并在适用时重新加载浏览器扩展。扩展没有响应时，可在扩展页面手动重新加载。Ego Lite 下次导出会直接使用当前构建。
+- **便携 ZIP 安装。** 从 [GitHub Releases](https://github.com/amethyst-cosmos/convo-vault/releases) 下载并校验新 ZIP，解压到新目录，在该目录运行 `node cli/convo-vault.mjs setup --verify --no-open`。如果旧版渲染服务还在运行，等现有导出结束后运行 `node cli/convo-vault.mjs backend stop`，再重试安装。用 Chrome、Edge 或 Brave 时，从新目录加载扩展并停用旧副本。
+- 用 `node <位置>/cli/convo-vault.mjs doctor` 自检。提交 [GitHub issue](https://github.com/amethyst-cosmos/convo-vault/issues/new/choose) 时，用 `node <位置>/cli/convo-vault.mjs doctor --debug-pack` 生成诊断包，可分享 ZIP 中的 `diagnostics.json`，里面有版本和检查结果。贴出报错前先检查是否包含隐私信息。
 - 渲染服务由导出命令自动启动，日志在 `<位置>/.convo-vault/backend.log`。
 
 ## 不要做

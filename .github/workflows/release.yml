@@ -40,7 +40,13 @@ jobs:
       - name: Publish GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" dist/convo-vault-*.zip dist/convo-vault-*.zip.sha256 dist/convo-vault-*.mcpb --title "Convo Vault ${GITHUB_REF_NAME#v}" --generate-notes
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          gh release create "$GITHUB_REF_NAME" \
+            "dist/convo-vault-${version}.zip" "dist/convo-vault-${version}.zip.sha256" \
+            "dist/convo-vault-skill-${version}.zip" "dist/convo-vault-skill-${version}.zip.sha256" \
+            "dist/convo-vault-${version}.mcpb" "dist/convo-vault-extension.zip" \
+            --title "Convo Vault ${version}" --generate-notes
 
   registry:
     name: Publish official MCP Registry entry

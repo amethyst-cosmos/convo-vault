@@ -16,7 +16,13 @@ export async function readConfig() {
 
 export async function writeConfig(patch) {
   const next = { ...(await readConfig()), ...patch };
-  await fs.mkdir(CONFIG_DIR, { recursive: true });
-  await fs.writeFile(CONFIG_PATH, `${JSON.stringify(next, null, 2)}\n`, "utf8");
+  if (typeof next.repo === "string" && path.isAbsolute(next.repo)) {
+    const relative = path.relative(os.homedir(), next.repo);
+    if (!path.isAbsolute(relative) && relative !== ".." && !relative.startsWith(".." + path.sep)) {
+      next.repo = "~/" + relative.split(path.sep).join("/");
+    }
+  }
+  await fs.mkdir(CONFIG_DIR, { recursive: true, mode: 0o700 });
+  await fs.writeFile(CONFIG_PATH, `${JSON.stringify(next, null, 2)}\n`, { mode: 0o600 });
   return next;
 }

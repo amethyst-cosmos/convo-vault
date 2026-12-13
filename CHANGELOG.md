@@ -4,6 +4,14 @@
 
 Releases before 0.10 are documented in Chinese in [CHANGELOG.zh-CN.md](CHANGELOG.zh-CN.md).
 
+## 0.17.18
+
+- Gemini picks the matching title, checks for missing or unfinished turns and retains visible live status updates on the same tab. Grok checks that replies match the open chat and links search results to citations.
+- PDF exports show the correct provider and render more equations. The CLI checks PDF browser availability and counts stored images after deduplication.
+- Release packages and Skill installs use explicit file lists and check for sensitive data. Installed instructions use portable paths. Added a standalone Skill ZIP and checksum.
+- ChatGPT keeps generated video links out of image counts. Exports avoid overwriting existing folders.
+- Web exports use HTTPS. The Skill separates export from installation, treats imported content as untrusted data and requires explicit setup before downloading software.
+
 ## 0.17.6
 
 - Add a decision-path Markdown file. It follows recorded progress notes, visible reasoning summaries and tool activity in order and links to the original events and final answer.

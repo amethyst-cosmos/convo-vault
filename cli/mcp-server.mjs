@@ -86,7 +86,11 @@ async function callTool(name, args) {
   }
 
   if (name === "export_conversation") {
-    const cliArgs = ["export", String(args.url || "")];
+    // This MCP tool accepts web conversations only, including ChatGPT's ID shorthand.
+    const input = String(args.url || "").trim();
+    const url = /^[a-z0-9][a-z0-9-]{7,}$/i.test(input) ? "https://chatgpt.com/c/" + input : input;
+    if (!/^https:\/\//i.test(url)) return text("Give a web conversation link or ChatGPT ID.", true);
+    const cliArgs = ["export", url];
     if (args.out_dir) cliArgs.push("--out", String(args.out_dir));
     if (args.pdf === false) cliArgs.push("--no-pdf");
     if (args.locale) cliArgs.push("--locale", String(args.locale));

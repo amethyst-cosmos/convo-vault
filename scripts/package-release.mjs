@@ -8,6 +8,9 @@ import { createRequire } from "node:module";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import {
+  checkDistributionData, EXTENSION_FILES, readDistributionFile, RELEASE_FILES, skipDependencyEntry
+} from "./lib/distribution.mjs";
 import { createZipFromDirectory } from "./lib/simple-zip.mjs";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -16,28 +19,8 @@ const outRoot = path.resolve(repoRoot, outFlag > -1 ? process.argv[outFlag + 1] 
 const version = JSON.parse(await fs.readFile(path.join(repoRoot, "package.json"), "utf8")).version;
 const packageName = `convo-vault-${version}`;
 
-// Paths copied as-is; directories skip dependency and scratch folders.
-const include = [
-  "README.md",
-  "README.zh-CN.md",
-  "CHANGELOG.md",
-  "CHANGELOG.zh-CN.md",
-  "INSTALL.md",
-  "INSTALL.zh-CN.md",
-  "LICENSE",
-  "SECURITY.md",
-  "CONTRIBUTING.md",
-  "package.json",
-  "docs/images",
-  "cli",
-  "scripts",
-  "skills",
-  "extension",
-  "renderer"
-];
-const skipNames = new Set(["node_modules", "tmp", ".DS_Store"]);
-
 const zipPath = path.join(outRoot, `${packageName}.zip`);
+const skillZipPath = path.join(outRoot, `convo-vault-skill-${version}.zip`);
 
 // The setup command loads this prebuilt copy into the browser.
 const build = spawnSync(process.execPath, [path.join(repoRoot, "scripts", "build-extension.mjs"), "--out-dir", outRoot], { stdio: "ignore" });
@@ -46,19 +29,22 @@ if (build.status !== 0) throw new Error("Building the extension failed.");
 const stagingRoot = await fs.mkdtemp(path.join(outRoot, ".package-staging-"));
 const stagingDir = path.join(stagingRoot, packageName);
 try {
-  for (const entry of include) {
-    await copyEntry(path.join(repoRoot, entry), path.join(stagingDir, entry));
-  }
-  await copyEntry(path.join(outRoot, "convo-vault-extension"), path.join(stagingDir, "dist", "convo-vault-extension"));
+  await stageFiles(repoRoot, stagingDir, RELEASE_FILES);
+  await stageFiles(path.join(outRoot, "convo-vault-extension"), path.join(stagingDir, "dist", "convo-vault-extension"),
+    [...EXTENSION_FILES, "content.js"]);
   await copyRuntimeDependencies(path.join(repoRoot, "renderer"), path.join(stagingDir, "renderer"));
   await createZipFromDirectory(stagingRoot, zipPath);
-  const digest = createHash("sha256").update(await fs.readFile(zipPath)).digest("hex");
-  await fs.writeFile(`${zipPath}.sha256`, `${digest}  ${path.basename(zipPath)}\n`);
+  await createZipFromDirectory(path.join(stagingDir, "skills"), skillZipPath);
+  for (const file of [zipPath, skillZipPath]) {
+    const digest = createHash("sha256").update(await fs.readFile(file)).digest("hex");
+    await fs.writeFile(file + ".sha256", digest + "  " + path.basename(file) + "\n");
+  }
   if (process.argv.includes("--mcpb")) await createMcpBundle();
 } finally {
   await fs.rm(stagingRoot, { recursive: true, force: true });
 }
 
+console.log("Skill package:", skillZipPath);
 const { size } = await fs.stat(zipPath);
 console.log(`Release package: ${zipPath} (${(size / 1024 / 1024).toFixed(1)} MB)`);
 console.log("Unzip it, then run: node cli/convo-vault.mjs setup --verify --no-open");
@@ -76,7 +62,7 @@ async function copyRuntimeDependencies(source, destination, ancestors = []) {
     const packageDir = path.dirname(await fs.realpath(installed));
     if (ancestors.includes(packageDir)) continue; // Node can find this dependency in a parent.
     const target = path.join(destination, "node_modules", name);
-    await copyEntry(packageDir, target);
+    await copyDependency(packageDir, target);
     await copyRuntimeDependencies(packageDir, target, [...ancestors, packageDir]);
   }
 }
@@ -106,17 +92,29 @@ async function createMcpBundle() {
   console.log(`MCP bundle: ${bundlePath}`);
 }
 
-async function copyEntry(source, destination) {
-  const stat = await fs.stat(source);
-
-  if (stat.isDirectory()) {
-    await fs.mkdir(destination, { recursive: true });
-    for (const child of await fs.readdir(source)) {
-      if (!skipNames.has(child)) await copyEntry(path.join(source, child), path.join(destination, child));
-    }
-    return;
+async function stageFiles(root, dir, names) {
+  for (const name of names) {
+    const data = await readDistributionFile(root, name);
+    const target = path.join(dir, name);
+    await fs.mkdir(path.dirname(target), { recursive: true });
+    await fs.writeFile(target, data, { mode: (await fs.stat(path.join(root, name))).mode & 0o777 });
   }
+}
 
-  await fs.mkdir(path.dirname(destination), { recursive: true });
-  await fs.copyFile(source, destination);
+async function copyDependency(source, destination) {
+  await fs.mkdir(destination, { recursive: true });
+  for (const item of await fs.readdir(source, { withFileTypes: true })) {
+    if (skipDependencyEntry(item.name)) continue;
+    const from = path.join(source, item.name);
+    const to = path.join(destination, item.name);
+    if (item.isDirectory()) {
+      await copyDependency(from, to);
+    } else if (item.isFile()) {
+      const data = await fs.readFile(from);
+      checkDistributionData(item.name, data, true);
+      await fs.writeFile(to, data, { mode: (await fs.stat(from)).mode & 0o777 });
+    } else {
+      throw new Error("Unexpected link or special file in a dependency");
+    }
+  }
 }

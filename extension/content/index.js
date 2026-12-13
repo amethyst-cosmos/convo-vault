@@ -1,5 +1,5 @@
 (() => {
-  const EXPORTER_VERSION = "0.17.6";
+  const EXPORTER_VERSION = "0.17.18";
   const installedState = window.__chatGptConversationExporterInstalled;
 
   if (

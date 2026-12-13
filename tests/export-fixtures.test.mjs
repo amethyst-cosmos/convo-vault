@@ -13,6 +13,36 @@ const repoRoot = path.resolve(import.meta.dirname, "..");
 const fixturesDir = path.join(repoRoot, "tests", "fixtures");
 const outputDir = path.join(repoRoot, "tmp", "tests", "export-fixtures");
 
+test("Gemini dollar math renders units and operators without changing prices or code", () => {
+  const md = require("../renderer/lib/markdown.js").createMarkdownRenderer();
+  const html = md.render("质量 $m = 6.0\\text{ g}$，均值 $75 \\div 3$，样本 $n-1$。$20 to $35. `$m=1$`");
+  assert.match(html, /class="math-inline">m = 6.0 g<\/span>/);
+  assert.match(html, /class="math-inline">75 ÷ 3<\/span>/);
+  assert.match(html, /class="math-inline">n-1<\/span>/);
+  assert.ok(html.includes("$20 to $35."));
+  assert.ok(html.includes("<code>$m=1$</code>"));
+});
+
+test("the PDF command keeps the source platform on the cover, replies and bookmarks", async () => {
+  await mkdir(outputDir, { recursive: true });
+  for (const name of ["Grok", "Gemini", "ChatGPT"]) {
+    const input = path.join(outputDir, name + ".json");
+    const htmlPath = path.join(outputDir, name + ".html");
+    const payload = { provider: name.toLowerCase(), messages: [
+      { role: "user", markdown: "Test question" }, { role: "assistant", markdown: "Test answer" }
+    ] };
+    if (name === "ChatGPT") delete payload.provider;
+    await writeFile(input, JSON.stringify(name === "Gemini" ? { exportPayload: payload } : payload));
+    await execFileAsync(process.execPath, [path.join(repoRoot, "renderer/render.js"), input, "--html", htmlPath, "--html-only"]);
+    const html = await readFile(htmlPath, "utf8");
+    assert.ok(html.includes(`class="cover-eyebrow">${name} conversation`));
+    assert.ok(html.includes(`class="meta-speaker">${name}</span>`));
+    assert.ok(html.includes(`<title>${name} Conversation</title>`));
+    const { buildPdfOutlineItems } = require("../renderer/lib/pdf.js");
+    assert.ok(buildPdfOutlineItems(payload.messages, payload)[1].title.includes(name));
+  }
+});
+
 const cases = JSON.parse(
   await readFile(path.join(fixturesDir, "export-regression-cases.json"), "utf8")
 );

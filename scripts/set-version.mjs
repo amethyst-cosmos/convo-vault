@@ -58,6 +58,11 @@ export async function setVersion(root, version) {
   await replaceOnce("README.zh-CN.md", /(img\.shields\.io\/badge\/version-)\d+\.\d+\.\d+(-)/, `$1${version}$2`);
   await replaceOnce("README.zh-CN.md", /(当前版本：`)\d+\.\d+\.\d+(`)/, `$1${version}$2`);
 
+  for (const skill of ["convo-vault", "convo-vault-agensi", "convo-vault-skill"]) {
+    await edit("skills/" + skill + "/SKILL.md", text => text
+      .replace(/(releases\/tag\/v|Convo Vault v|convo-vault-)\d+\.\d+\.\d+/g, `$1${version}`));
+  }
+
   for (const changelog of ["CHANGELOG.md", "CHANGELOG.zh-CN.md"]) {
     await edit(changelog, (text) => {
       if (new RegExp(`^## ${version.replaceAll(".", "\\.")}$`, "m").test(text)) return text;
